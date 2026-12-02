@@ -499,7 +499,7 @@
   var DATA_FOLDERS = { compra:["Compras","Compra"], venda:["Vendas","Venda"] };
   var KIND_LABEL = { compra:"compras", venda:"vendas" };
   var folderLoad = null;
-  var DRIVE_HINT = "Liga ao Google Drive para ver este valor";
+  var DRIVE_HINT = "Sem ligação ao Google Drive";
 
   function setHomeImportStatus(kind, message, isError){
     var s = document.getElementById(kind === "venda" ? "homeSaleStatus" : "homePurchaseStatus");
@@ -512,7 +512,7 @@
 
   function driveReady(){ return !!(window.QuadroDrive && window.QuadroDrive.connected()); }
 
-  // "Ligar ao Google Drive" banner: shown while the Drive folder is configured but not connected.
+  // Drive banner: shown while Drive is configured but this device is not signed in to the app.
   function updateDriveBanner(){
     var b = document.getElementById("driveConnectBanner");
     var D = window.QuadroDrive;
@@ -2094,7 +2094,7 @@
     s.classList.toggle("error", !!isError);
     var retry = document.getElementById("excelSyncRetryBtn");
     retry.hidden = !showRetry;
-    retry.textContent = window.QuadroDrive && !window.QuadroDrive.connected() ? "Ligar ao Google Drive" : "Gravar Excel agora";
+    retry.textContent = window.QuadroDrive && !window.QuadroDrive.connected() ? "Tentar novamente" : "Gravar Excel agora";
   }
 
   // The Excel files are written to the "Despesas" sub-folder of the Google Drive folder.
@@ -2224,7 +2224,7 @@
         var d = new Date(), at = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
         if (needDrive){
           updateDriveBanner();
-          setExcelStatus("Despesas por gravar no Excel: liga ao Google Drive.", true, true);
+          setExcelStatus("Despesas por gravar no Excel: sem ligação ao Google Drive.", true, true);
         }
         else if (errors.length) setExcelStatus("Excel não atualizado: " + errors[0], true, true);
         else if (written.length) setExcelStatus("Excel atualizado às " + at + ": " + written.join(", "), false, false);

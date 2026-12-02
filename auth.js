@@ -235,6 +235,7 @@
     var user = (session && session.user) || {};
     if (!user.id) return;
     activeUserId = user.id;
+    window.QuadroAuth.userId = user.id;
     if (checkSessionAge()) return;
     try { localStorage.setItem(LAST_USER_KEY, JSON.stringify({ id: user.id, email: user.email || "" })); } catch(e){}
     $("accountBox").hidden = false;
@@ -250,6 +251,7 @@
     try { last = JSON.parse(localStorage.getItem(LAST_USER_KEY) || "null"); } catch(e){}
     if (!last || !last.id || navigator.onLine !== false) return false;
     activeUserId = last.id;
+    window.QuadroAuth.userId = last.id;
     if (checkSessionAge()) return false;
     $("accountBox").hidden = false;
     hideScreen();
@@ -267,8 +269,9 @@
     } catch(e){}
     if (previousUserId){ try { localStorage.removeItem(sessionStartKey(previousUserId)); } catch(e){} }
     activeUserId = null;
+    window.QuadroAuth.userId = null;
     try { localStorage.removeItem(LAST_USER_KEY); } catch(e){}
-    // The Google Drive access belongs to whoever signed in: never leave it for the next user.
+    // Drop cached Drive folder ids from the previous user.
     if (window.QuadroDrive) window.QuadroDrive.forget();
     $("accountBox").hidden = true;
     pendingEmail = "";

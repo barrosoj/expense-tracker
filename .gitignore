@@ -16,3 +16,4 @@ Vendas/
 *.xlsx
 *.xls
 ~$*
+__pycache__/

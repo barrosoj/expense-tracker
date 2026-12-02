@@ -30,3 +30,17 @@ Abre o endereço acima no navegador e inicia sessão com a tua conta Google. Par
 - Os documentos anexados a projetos ficam guardados apenas no dispositivo onde foram adicionados; não são sincronizados nem incluídos nas cópias de segurança.
 - A aplicação necessita de internet para iniciar sessão e sincronizar. Sem ligação, podes continuar a usar os dados locais que já estão nesse dispositivo.
 - A sessão de duas horas é controlada pela aplicação neste dispositivo. A aplicação não substitui aconselhamento contabilístico ou fiscal.
+
+## Google Drive (configuração, uma vez)
+
+Os ficheiros Excel (Compras, Vendas, Despesas) ficam numa pasta do Google Drive. O navegador nunca recebe um token do Google: a app fala com a função `drive` do Supabase (`supabase/functions/drive`), que guarda as credenciais do Google como segredo e só consegue mexer nessa pasta e nas suas subpastas. Qualquer pedido fora dela é recusado.
+
+1. **Google Cloud:** no projeto com a Drive API ativa, cria um cliente OAuth do tipo **"Desktop app"**. No ecrã de consentimento, deixa a app em **"Testing"** e adiciona a tua conta como utilizador de teste.
+2. **Token:** no teu computador, corre `python scripts/google-drive-token.py CLIENT_ID CLIENT_SECRET`, autoriza no navegador e deixa o script guardar os segredos com a CLI do Supabase (ou copia o valor para os Secrets).
+3. **Segredos da função** (Supabase → Edge Functions → Secrets): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `DRIVE_FOLDER_ID` (o id no fim do endereço da pasta) e `ALLOWED_EMAILS` (as contas que podem usar o Drive, separadas por vírgulas; sem este segredo a função recusa todos os pedidos). Opcional: `ALLOWED_ORIGINS`.
+4. **Publicar:** `supabase functions deploy drive --no-verify-jwt` (a função verifica a sessão ela própria).
+5. **Limpeza:** no Google Cloud, apaga o antigo cliente "Web application" usado por `drive-auth.html` e, em https://myaccount.google.com/permissions, remove o acesso antigo da app ao Drive.
+
+Com um cliente em "Testing", o Google pode expirar o refresh token ao fim de 7 dias; se o Drive deixar de responder, corre outra vez o passo 2. Para isso não acontecer, publica o ecrã de consentimento ("In production").
+
+Testes da função: `deno test --allow-env supabase/functions/drive/index.test.ts`.
