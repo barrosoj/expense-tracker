@@ -29,7 +29,7 @@ const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_DEPTH = 8; // how far below the app folder a file may sit
-const DEFAULT_ORIGINS = "https://nuvanea.pt,https://www.nuvanea.pt,https://barrosoj.github.io,http://127.0.0.1:8080,http://localhost:8080";
+const DEFAULT_ORIGINS = "https://nuvanea.com,https://www.nuvanea.com,https://barrosoj.github.io,http://127.0.0.1:8080,http://localhost:8080";
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }

@@ -129,9 +129,9 @@ Deno.test("mkdir creates inside the app folder and reuses an existing one", asyn
   assertEquals((await call({ op: "mkdir", parent: "MYDRIVEROOT01", name: "X" }, { method: "POST" })).status, 403);
 });
 
-Deno.test("accepts the nuvanea.pt domain", async () => {
-  const r = await call({ op: "list", folder: "root" }, { origin: "https://nuvanea.pt" });
-  assertEquals(r.headers.get("Access-Control-Allow-Origin"), "https://nuvanea.pt");
+Deno.test("accepts the nuvanea.com domain", async () => {
+  const r = await call({ op: "list", folder: "root" }, { origin: "https://nuvanea.com" });
+  assertEquals(r.headers.get("Access-Control-Allow-Origin"), "https://nuvanea.com");
 });
 
 Deno.test("wrong method, unknown op and unknown origin", async () => {
