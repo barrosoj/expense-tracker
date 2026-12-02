@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'" />
+<meta name="referrer" content="no-referrer" />
+<title>Nuvanea — Política de Privacidade</title>
+<link rel="icon" type="image/png" href="icon.png" />
+<style>
+  :root{ --bg:#F6F7F9; --surface:#FFFFFF; --text:#111827; --muted:#4B5563; --border:#E5E7EB; --accent:#4F46E5; }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#0B0D12; --surface:#12151C; --text:#E5E7EB; --muted:#9CA3AF; --border:#232733; --accent:#818CF8; }
+  }
+  *{ box-sizing:border-box; }
+  body{ margin:0; background:var(--bg); color:var(--text); font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main{ max-width:720px; margin:0 auto; padding:32px 16px 48px; }
+  .card{ background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:24px 20px; }
+  h1{ font-size:1.6rem; margin:0 0 4px; }
+  h2{ font-size:1.1rem; margin:28px 0 6px; }
+  p, li{ color:var(--muted); }
+  ul{ padding-left:20px; }
+  a{ color:var(--accent); }
+  .updated{ font-size:.9rem; color:var(--muted); margin:0 0 8px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Política de Privacidade</h1>
+    <p class="updated">Nuvanea · última atualização: 2 de dezembro de 2026</p>
+    <p>A Nuvanea é uma aplicação pessoal para registar despesas e organizar clientes, tarefas, reuniões e projetos. Não tem publicidade, não usa ferramentas de análise ou rastreio e não vende nem partilha dados com terceiros para outros fins.</p>
+
+    <h2>Que dados são guardados</h2>
+    <ul>
+      <li><strong>Conta:</strong> ao entrar com Google, recebemos o teu nome e endereço de email, usados apenas para identificar a tua conta.</li>
+      <li><strong>Os teus registos:</strong> despesas, clientes, tarefas, reuniões e projetos que introduzes. Ficam no teu dispositivo e, para sincronizar entre dispositivos, numa base de dados Supabase onde cada conta só consegue ver os seus próprios dados.</li>
+      <li><strong>Documentos de projetos:</strong> ficam apenas no dispositivo onde foram adicionados.</li>
+    </ul>
+
+    <h2>Google Drive</h2>
+    <p>Se a ligação ao Google Drive estiver ativa, a aplicação lê e grava ficheiros Excel numa única pasta do Drive, através de um serviço no servidor que recusa qualquer acesso fora dessa pasta. O navegador nunca recebe credenciais do Google. Os ficheiros não são usados para mais nada.</p>
+    <p>O uso de dados recebidos das APIs da Google respeita a <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">Google API Services User Data Policy</a>, incluindo os requisitos de uso limitado.</p>
+
+    <h2>Processado no teu dispositivo</h2>
+    <p>A leitura de faturas (código QR e texto do talão) é feita no próprio dispositivo; as imagens não são enviadas para nenhum servidor.</p>
+
+    <h2>Serviços externos</h2>
+    <ul>
+      <li><strong>Mapas (OpenStreetMap):</strong> para mostrar o mapa, o navegador descarrega imagens do mapa; ao procurar a localização de um cliente, a morada é enviada ao serviço de pesquisa do OpenStreetMap (Nominatim).</li>
+      <li><strong>Rotas (OSRM):</strong> para calcular distâncias pela estrada, são enviadas apenas as coordenadas das visitas.</li>
+      <li><strong>Navegação:</strong> ao abrir uma rota no Google Maps ou no Waze, essa aplicação recebe os destinos.</li>
+    </ul>
+
+    <h2>Os teus direitos</h2>
+    <p>Podes exportar os teus dados a qualquer momento (cópia de segurança e CSV de despesas). Para apagar a tua conta e todos os dados sincronizados, ou para qualquer questão sobre privacidade, contacta o responsável pela aplicação através de <a href="https://github.com/barrosoj" rel="noopener noreferrer">github.com/barrosoj</a>. Podes também retirar o acesso da aplicação à tua conta Google em <a href="https://myaccount.google.com/permissions" rel="noopener noreferrer">myaccount.google.com/permissions</a>.</p>
+
+    <p><a href="./">← Voltar à aplicação</a></p>
+  </div>
+</main>
+</body>
+</html>
