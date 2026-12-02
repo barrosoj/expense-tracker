@@ -61,9 +61,15 @@
     }
     var worker;
     var timeout;
+    // Everything (worker, OCR engine, Portuguese data) comes from this site's vendor/tesseract,
+    // never from a CDN, so the page's Content-Security-Policy can stay limited to 'self'.
+    var base = new URL("vendor/tesseract/", location.href).href;
     var load = window.Tesseract.createWorker("por", 1, {
       cacheMethod: "write",
-      langPath: "https://tessdata.projectnaptha.com/4.0.0_fast",
+      workerPath: base + "worker.min.js",
+      workerBlobURL: false,
+      corePath: base + "core",
+      langPath: base + "lang",
       logger: function(message){ if (typeof onProgress === "function") onProgress(message); }
     }).then(function(createdWorker){
       worker = createdWorker;
