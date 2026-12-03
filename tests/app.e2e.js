@@ -97,24 +97,59 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   check("aviso com o que foi criado", dialogs.some((d) => /Preparei a tua pasta/.test(d)), dialogs);
   check("aviso da Drive desaparece", await page.evaluate(() => driveConnectBanner.hidden));
 
-  console.log("Compras e vendas no Início");
+  console.log("Página Compras e vendas");
   check("botões de registo visíveis no mês atual", (await home()).canEdit);
-  answers = ["12.345,67"]; await page.click("#homeSaleEditBtn"); await page.waitForTimeout(1200);
-  answers = ["Marca Nova", "2500"]; await page.click("#homePurchaseAddBtn"); await page.waitForTimeout(1200);
-  answers = ["99,5"]; await page.click("#homeBrandList li:first-child button"); await page.waitForTimeout(1200);
+  const onPage = () => page.evaluate(() => !salesEditView.hidden && homeView.hidden);
+  await page.click("#homeSaleEditBtn");
+  check("abre a página (sem pop-up)", await onPage());
+  check("o separador Início continua ativo", await page.evaluate(() => document.querySelector('#viewTabs [data-view="home"]').classList.contains("active")));
+  check("mesmo mês do Início", await page.evaluate(() => salesEditMonthLabel.textContent === homeMonthLabel.textContent));
+  await page.fill("#salesEditSale", "12.345,67");
+  await page.fill("#salesEditNewBrand", "Marca Nova");
+  await page.click("#salesEditAddBrandBtn");
+  await page.fill('#salesEditBrands input[data-brand="Marca Nova"]', "2500");
+  await page.fill('#salesEditBrands input[data-brand="Bass"]', "abc");
+  writes.length = 0;
+  await page.click("#salesEditSaveBtn");
+  await page.waitForTimeout(300);
+  check("valor inválido não grava e fica na página", (await onPage()) && writes.length === 0);
+  check("mostra o erro", await page.evaluate(() => /Valor inválido: abc/.test(salesEditMessage.textContent)));
+  await page.fill('#salesEditBrands input[data-brand="Bass"]', "300,25");
+  await page.click("#salesEditSaveBtn");
+  await page.waitForFunction(() => !homeView.hidden, null, { timeout: 5000 }).catch(() => {});
+  check("depois de gravar volta ao Início", !(await onPage()));
+  equal("um só envio por Excel", writes.sort(), ["upload Compras/Compras.xlsx", "upload Vendas/Vendas.xlsx"]);
   let h = await home();
   equal("valor de venda mostrado", h.sale, "12 345,67 €");
-  equal("compra alterada mostrada", h.rows[0], ["Marca Nova", "99,50 €"]);
+  equal("compras mostradas", h.rows.slice(0, 2), [["Marca Nova", "2 500,00 €"], ["Bass", "300,25 €"]]);
+
+  await page.click("#homeBrandList li:first-child button");
+  check("tocar numa marca abre a página nesse campo", await page.evaluate(() => document.activeElement && document.activeElement.dataset.brand === "Marca Nova"));
+  await page.fill('#salesEditBrands input[data-brand="Marca Nova"]', "99,5");
+  dialogs.length = 0;
+  await page.click("#salesEditCancelBtn");
+  check("cancelar com valores por gravar pergunta antes", dialogs.some((d) => /por gravar/.test(d)), dialogs);
+  equal("cancelar não grava", (await home()).rows.find((r) => r[0] === "Marca Nova"), ["Marca Nova", "2 500,00 €"]);
+  await page.click("#homeBrandList li:first-child button");
+  await page.fill('#salesEditBrands input[data-brand="Marca Nova"]', "99,5");
+  await page.click("#salesEditSaveBtn");
+  await page.waitForFunction(() => !homeView.hidden, null, { timeout: 5000 }).catch(() => {});
+  h = await home();
+  equal("compra alterada mostrada", h.rows.find((r) => r[0] === "Marca Nova"), ["Marca Nova", "99,50 €"]);
 
   console.log("Nova sessão: valores lidos do Excel, nada criado outra vez");
   writes.length = 0;
   await open();
   h = await home();
   equal("venda lida do Excel", h.sale, "12 345,67 €");
-  equal("compra lida do Excel", h.rows[0], ["Marca Nova", "99,50 €"]);
+  equal("compras lidas do Excel", h.rows.slice(0, 2), [["Bass", "300,25 €"], ["Marca Nova", "99,50 €"]]);
   equal("nenhuma pasta ou ficheiro novo", writes, []);
   await page.evaluate(() => { for (let i = 0; i < 12; i++) homePrevMonthBtn.click(); });
   check("sem botões de registo noutro ano", !(await home()).canEdit);
+  await page.evaluate(() => { for (let i = 0; i < 12; i++) homeNextMonthBtn.click(); homeSaleEditBtn.click(); });
+  await page.click("#salesEditPrevBtn"); // the page also moves between months…
+  for (let i = 0; i < 12; i++) await page.click("#salesEditPrevBtn"); // …into last year
+  check("meses de outro ano só para consulta", await page.evaluate(() => salesEditSale.disabled && salesEditSaveBtn.disabled && !salesEditReadOnly.hidden));
 
   check("sem erros na página", pageErrors.length === 0, pageErrors);
   check("sem bloqueios da CSP", cspErrors.length === 0, cspErrors);

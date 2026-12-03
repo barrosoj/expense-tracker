@@ -1,13 +1,15 @@
 ---
 name: abrir-pr
-description: Regras obrigatórias para abrir ou atualizar um pull request neste repositório (Nuvanea). Usa SEMPRE antes de criar um PR, antes de fazer push de alterações para um PR aberto, ou quando pedirem "abre um PR", "faz PR", "submete as alterações". Garante documentação atualizada, testes novos para o que mudou e a bateria de testes padrão (tests/run.sh) a passar.
+description: Mandatory rules for opening or updating a pull request in this repository (Nuvanea). ALWAYS use before creating a PR, before pushing changes to an open PR, or when asked to "open a PR", "abre um PR", "faz PR", "submit the changes". Ensures up-to-date documentation, new tests for what changed, and the standard checks (tests/run.sh) passing.
 ---
 
-# Abrir um PR no Nuvanea
+# Opening a PR in Nuvanea
 
-Nenhum PR é aberto (nem atualizado com push) sem os três pontos abaixo cumpridos: **documentação**, **testes** e **verificações padrão a passar**. Se alguma coisa não passar e não a conseguires resolver, **não abras o PR**: explica ao utilizador o que falha e porquê.
+No PR is opened (or updated with a push) until all three are done: **documentation**, **tests** and **standard checks passing**. If something fails and you cannot fix it, **do not open the PR**: tell the user what fails and why.
 
-## 1. Perceber o que mudou
+The app's users speak Portuguese (Portugal): user-facing text (README, `privacy.html`, UI strings, PR title and description) is written in pt-PT. Code comments are in English, like the rest of the code.
+
+## 1. Understand what changed
 
 ```bash
 git fetch origin main
@@ -15,81 +17,84 @@ git diff --stat origin/main...HEAD
 git diff origin/main...HEAD
 ```
 
-Faz a lista do que muda **para quem usa a app** (funcionalidades, ecrãs, ficheiros na Drive, dados guardados) e do que muda **na configuração** (Supabase, Google Cloud, segredos, SQL, deploy).
+List what changes **for the person using the app** (features, screens, files in their Drive, stored data) and what changes **in setup** (Supabase, Google Cloud, secrets, SQL, deploy).
 
-## 2. Documentação (obrigatório)
+## 2. Documentation (mandatory)
 
-Revê cada ponto e atualiza o que se aplicar. Escreve em português de Portugal, para quem usa a app (sem jargão técnico) no README; detalhes técnicos ficam nos comentários do código.
+Review each row and update whatever applies. The README is for app users: plain pt-PT, no technical jargon; technical detail goes in code comments.
 
-| Se o PR… | Atualiza |
+| If the PR… | Update |
 |---|---|
-| acrescenta ou muda algo que o utilizador vê | `README.md` → secção **Funcionalidades** (e "Notas importantes" se houver limitações) |
-| mexe na Google Drive, Excel, pastas ou modelos | `README.md` → secção **Google Drive** |
-| muda que dados são guardados, enviados ou a quem | `privacy.html` (e a data de atualização da página) |
-| muda tabelas ou políticas da base de dados | `supabase/schema.sql` (idempotente: `if not exists`, `drop policy if exists`) e o passo no README |
-| muda a função `supabase/functions/drive` | comentário de rotas no topo de `index.ts`; segredos/deploy no README |
-| muda os Excel modelo | `scripts/make-modelos.py` e volta a gerar `modelos/` com `python3 scripts/make-modelos.py modelos` |
-| muda ficheiros da app (`*.js`, `index.html`, `styles.css`, …) | sobe a versão nos três sítios, com o mesmo valor: `CACHE_VERSION` em `sw.js`, `APP_VERSION` em `app.js` e `<meta name="nuvanea-versao">` em `index.html`; ficheiro novo da app → junta-o ao `APP_SHELL` |
-| acrescenta testes ou verificações | secção **Testes** do `README.md` |
+| adds or changes something the user sees | `README.md` → **Funcionalidades** section (and "Notas importantes" for limitations) |
+| touches Google Drive, Excel files, folders or models | `README.md` → **Google Drive** section |
+| changes what data is stored or sent, or to whom | `privacy.html` (and the page's last-updated date) |
+| changes database tables or policies | `supabase/schema.sql` (idempotent: `if not exists`, `drop policy if exists`) and the step in the README |
+| changes the `supabase/functions/drive` function | route comment at the top of `index.ts`; secrets/deploy in the README |
+| changes the Excel models | `scripts/make-modelos.py`, then regenerate `modelos/` with `python3 scripts/make-modelos.py modelos` |
+| changes app files (`*.js`, `index.html`, `styles.css`, …) | bump the version in three places, same value: `CACHE_VERSION` in `sw.js`, `APP_VERSION` in `app.js`, `<meta name="nuvanea-versao">` in `index.html`; a new app file goes into `APP_SHELL` |
+| adds tests or checks | **Testes** section of `README.md` |
 
-Comentários no código: cada função nova ou alterada com comportamento não óbvio leva um comentário curto (em inglês, como o resto do código) a dizer **o quê e porquê**.
+Code comments: every new or changed function with non-obvious behaviour gets a short comment saying **what and why**.
 
-## 3. Testes para o que mudou (obrigatório)
+## 3. Tests for what changed (mandatory)
 
-Cada alteração de comportamento traz pelo menos um teste novo ou atualizado que falharia sem a alteração. Onde pôr:
+Every behaviour change comes with at least one new or updated test that would fail without the change. Where:
 
-| Alteração em | Testes em | Como |
+| Change in | Tests in | How |
 |---|---|---|
-| `excel-writer.js`, `xlsx-reader.js`, `modelos/` | `tests/excel.test.js` | `check`/`equal` sobre as linhas lidas de volta; ficheiros de exemplo (fictícios) em `tests/fixtures/` |
-| ecrãs, fluxos da app, `drive.js`, `app.js`, `index.html` | `tests/app.e2e.js` | Playwright na app servida localmente, com a Drive falsa em memória; usa `answers` para os `prompt()` |
-| `supabase/functions/drive/index.ts` | `supabase/functions/drive/index.test.ts` | `Deno.test` com os fakes de Supabase/Google que já lá estão |
-| algo sem teste automático possível (ex.: ecrã de consentimento da Google) | descrição do PR | passos de teste manual claros |
+| `excel-writer.js`, `xlsx-reader.js`, `modelos/` | `tests/excel.test.js` | `check`/`equal` on the rows read back; sample files (fictitious) in `tests/fixtures/` |
+| screens, app flows, `drive.js`, `app.js`, `index.html` | `tests/app.e2e.js` | Playwright on the locally served app, with the in-memory fake Drive; `answers` feeds `prompt()` dialogs |
+| loading/updating the app (service worker, versions) | `tests/versao.e2e.js` | serve different `index.html` versions with `page.route` |
+| `supabase/functions/drive/index.ts` | `supabase/functions/drive/index.test.ts` | `Deno.test` with the Supabase/Google fakes already there |
+| something that cannot be automated (e.g. Google's consent screen) | PR description | clear manual test steps |
 
-Regras:
-- Dados de teste sempre **fictícios** (nada de nomes, emails, NIF ou valores reais do utilizador).
-- Os testes não usam a internet: tudo o que for externo é simulado (`page.route`, fakes).
-- Corrige bugs com um teste que os reproduz primeiro.
+Rules:
+- Test data is always **fictitious** (no real names, emails, tax numbers or amounts of the user).
+- Tests never use the internet: everything external is faked (`page.route`, fakes).
+- Fix bugs with a test that reproduces them first.
 
-## 4. Verificações padrão (obrigatório)
+## 4. Standard checks (mandatory)
+
+Commit first (the version and docs checks compare commits with `main`), then:
 
 ```bash
 bash tests/run.sh origin/main
 ```
 
-Corre, por esta ordem:
-1. sintaxe de todos os `.js` da raiz (`node --check`);
-2. service worker: ficheiros do `APP_SHELL` existem, a versão é igual em `sw.js`, `app.js` e `index.html`, e subiu se algum ficheiro da app mudou;
-3. função drive: `deno check`, `deno lint` e `deno test`;
-4. `tests/excel.test.js`: modelos abrem, escrita de compras/vendas/despesas/combustíveis;
-5. `tests/app.e2e.js`: arranque sem erros nem bloqueios da CSP, todos os separadores, ligar a Drive e escolher pasta, estrutura por defeito criada uma só vez, compras e vendas gravadas e relidas;
-6. `tests/versao.e2e.js`: um `index.html` antigo com um `app.js` novo recarrega uma vez e, se continuar antigo, mostra um aviso em vez de erros;
-7. aviso se o código mudou e o README não.
+It runs, in order:
+1. syntax of every root `.js` file (`node --check`);
+2. service worker: `APP_SHELL` files exist, the version matches in `sw.js`, `app.js` and `index.html`, and it went up if any app file changed;
+3. drive function: `deno check`, `deno lint` and `deno test`;
+4. `tests/excel.test.js`: models open; writing purchases/sales/expenses/fuel;
+5. `tests/app.e2e.js`: start-up without errors or CSP blocks, every tab, linking Drive and choosing the folder, default structure created once, purchases and sales saved and read back;
+6. `tests/versao.e2e.js`: an old `index.html` with a new `app.js` reloads once and, if still old, shows a notice instead of errors;
+7. a warning if code changed but the README did not.
 
-Tem de terminar em `TUDO OK`. Um AVISO de documentação tem de ser resolvido ou justificado na descrição do PR.
+It must end with `TUDO OK`. A documentation warning must be fixed or justified in the PR description.
 
-Requisitos: Node 18+ com Playwright e Chromium, Deno 2. Se faltar algum, instala-o; não saltes o passo.
+Requirements: Node 18+ with Playwright and Chromium, Deno 2. If one is missing, install it; do not skip the step.
 
-## 5. Abrir o PR
+## 5. Opening the PR
 
-- Ramo a partir do `main` atualizado; nunca diretamente no `main`.
-- Repositório: `barrosoj/nuvanea`.
-- Título curto em português, a dizer o que muda para o utilizador.
-- Descrição com estas secções:
+- Branch from an up-to-date `main` (or on top of the open PR it depends on, and say so); never commit to `main` directly.
+- Repository: `barrosoj/nuvanea`.
+- Short title in pt-PT saying what changes for the user.
+- Description (pt-PT) with these sections:
 
 ```markdown
 ## O que muda
-(para quem usa a app; depois, em pormenor técnico)
+(for the app user first; then the technical detail)
 
 ## Documentação
-(o que foi atualizado: README, privacidade, schema, comentários; ou porque não foi preciso)
+(what was updated: README, privacy, schema, comments; or why nothing was needed)
 
 ## Testes
-- Novos/alterados: (lista)
-- `bash tests/run.sh origin/main`: TUDO OK (N verificações)
-- Teste manual: (só se houver algo que não dá para automatizar)
+- Novos/alterados: (list)
+- `bash tests/run.sh origin/main`: TUDO OK (N checks)
+- Teste manual: (only for what cannot be automated)
 
 ## Configuração necessária
-(SQL a correr, segredos, deploy da função, definições na Google/Supabase; ou "Nenhuma")
+(SQL to run, secrets, function deploy, Google/Supabase settings; or "Nenhuma")
 ```
 
-Depois de abrir, dá ao utilizador o link do PR e o que ele tem de fazer (merge, configuração).
+After opening, give the user the PR link and what they need to do (merge, setup).

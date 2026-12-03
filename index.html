@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <!-- Must match APP_VERSION in app.js and CACHE_VERSION in sw.js (tests/run.sh checks it). -->
-<meta name="nuvanea-versao" content="v64" />
+<meta name="nuvanea-versao" content="v65" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; font-src 'self' data:; connect-src 'self' https://koqetdjtgecjpmckzeld.supabase.co https://nominatim.openstreetmap.org https://router.project-osrm.org; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
 <title>Nuvanea</title>
 <!-- iOS: torna possível "Adicionar ao ecrã principal" e abrir em ecrã inteiro, sem a barra do Safari -->
@@ -184,10 +184,10 @@
     <section class="home-brands">
       <div class="home-map-head">
         <h2 class="home-brands-title">Compras por marca</h2>
-        <button type="button" class="home-edit-btn" id="homePurchaseAddBtn" hidden>+ Adicionar compra</button>
+        <button type="button" class="home-edit-btn" id="homePurchaseAddBtn" hidden>+ Registar compras</button>
       </div>
       <ul class="home-brand-list" id="homeBrandList"></ul>
-      <p class="hint home-edit-hint" id="homePurchaseEditHint" hidden>Toca num valor para o alterar. Fica gravado no Excel da pasta Compras.</p>
+      <p class="hint home-edit-hint" id="homePurchaseEditHint" hidden>Toca no valor de uma marca para o alterar. Fica gravado no Excel da pasta Compras.</p>
     </section>
 
     <section class="home-map-card">
@@ -240,6 +240,46 @@
     <div class="projects-list" id="projectsList"></div>
     <button type="button" class="btn btn-ghost btn-block" id="addProjectBottomBtn">+ Novo projeto</button>
   </div>
+
+  <!-- "Compras e vendas": entered here, written to the Excel files in the Drive (opened from Início). -->
+  <section class="sales-edit-view" id="salesEditView" hidden aria-labelledby="salesEditTitle">
+    <div class="sales-edit-head">
+      <button type="button" class="icon-btn" id="salesEditBackBtn" title="Voltar ao Início" aria-label="Voltar ao Início">‹</button>
+      <h2 id="salesEditTitle">Compras e vendas</h2>
+    </div>
+    <div class="month-nav">
+      <button type="button" class="icon-btn" id="salesEditPrevBtn" title="Mês anterior" aria-label="Mês anterior">‹</button>
+      <div class="month-nav-label mono" id="salesEditMonthLabel"></div>
+      <button type="button" class="icon-btn" id="salesEditNextBtn" title="Mês seguinte" aria-label="Mês seguinte">›</button>
+    </div>
+    <p class="hint" id="salesEditReadOnly" hidden></p>
+
+    <div class="sales-edit-card">
+      <div class="field">
+        <label for="salesEditSale">Valor de venda do mês (€)</label>
+        <input type="text" id="salesEditSale" class="mono" inputmode="decimal" placeholder="0,00" autocomplete="off" />
+      </div>
+    </div>
+
+    <div class="sales-edit-card">
+      <h3 class="sales-edit-subtitle">Compras por marca (€)</h3>
+      <div class="sales-edit-brands" id="salesEditBrands"></div>
+      <div class="sales-edit-add field" id="salesEditAdd">
+        <label for="salesEditNewBrand">Outra marca</label>
+        <div class="sales-edit-add-row">
+          <input type="text" id="salesEditNewBrand" maxlength="60" placeholder="Nome da marca" autocomplete="off" />
+          <button type="button" class="btn btn-ghost" id="salesEditAddBrandBtn">+ Adicionar marca</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="hint" id="salesEditInfo">Deixa um campo vazio para apagar o valor desse mês. Ao gravar, os valores vão para os Excel das pastas Compras e Vendas da tua Google Drive.</p>
+    <p class="hint" id="salesEditMessage" role="status" aria-live="polite" hidden></p>
+    <div class="sales-edit-actions">
+      <button type="button" class="btn btn-ghost" id="salesEditCancelBtn">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="salesEditSaveBtn">Gravar</button>
+    </div>
+  </section>
 
   <section class="clients-view" id="clientsView" hidden>
     <div class="clients-toolbar">
