@@ -242,6 +242,7 @@
     hideScreen();
     startApp(user.id);
     if (window.QuadroSync) window.QuadroSync.start(user.id, client);
+    if (window.QuadroDrive) window.QuadroDrive.refresh();
   }
 
   // Offline-first: if this device was signed in before and we're offline (token refresh
@@ -257,6 +258,7 @@
     hideScreen();
     startApp(last.id);
     if (window.QuadroSync) window.QuadroSync.start(last.id, client);
+    if (window.QuadroDrive) window.QuadroDrive.refresh();
     return true;
   }
 
@@ -271,7 +273,7 @@
     activeUserId = null;
     window.QuadroAuth.userId = null;
     try { localStorage.removeItem(LAST_USER_KEY); } catch(e){}
-    // Drop cached Drive folder ids from the previous user.
+    // Drop the previous user's Drive status and cached folder ids.
     if (window.QuadroDrive) window.QuadroDrive.forget();
     $("accountBox").hidden = true;
     pendingEmail = "";

@@ -17,8 +17,8 @@ window.APP_CONFIG = {
   // false = the email-code form never creates accounts (only used when emailLogin is true).
   allowEmailSignUp: false,
 
-  // true = read/write the Excel files in Google Drive through the "drive" Supabase Edge Function
-  // (supabase/functions/drive). The Google credentials and the folder id are secrets of that
-  // function, never in this file or the browser. false = Drive features off.
+  // true = each user can connect their own Google Drive and pick a folder for the Excel files,
+  // through the "drive" Supabase Edge Function (supabase/functions/drive). Google credentials
+  // live only in that function's secrets and database table, never in the browser.
   googleDrive: true
 };

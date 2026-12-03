@@ -499,7 +499,7 @@
   var DATA_FOLDERS = { compra:["Compras","Compra"], venda:["Vendas","Venda"] };
   var KIND_LABEL = { compra:"compras", venda:"vendas" };
   var folderLoad = null;
-  var DRIVE_HINT = "Sem ligação ao Google Drive";
+  var DRIVE_HINT = "Liga a tua Google Drive para ver este valor";
 
   function setHomeImportStatus(kind, message, isError){
     var s = document.getElementById(kind === "venda" ? "homeSaleStatus" : "homePurchaseStatus");
@@ -512,11 +512,17 @@
 
   function driveReady(){ return !!(window.QuadroDrive && window.QuadroDrive.connected()); }
 
-  // Drive banner: shown while Drive is configured but this device is not signed in to the app.
+  // Drive banner: shown while this user still has to link their Google Drive or choose its folder.
   function updateDriveBanner(){
     var b = document.getElementById("driveConnectBanner");
     var D = window.QuadroDrive;
-    b.hidden = !(D && D.configured() && !D.connected());
+    var need = D && D.configured() ? D.needs() : null;
+    b.hidden = !need;
+    if (!need) return;
+    document.getElementById("driveConnectText").textContent = need === "folder"
+      ? "Escolhe a pasta da tua Google Drive onde estão os ficheiros de compras, vendas e despesas."
+      : "Liga a tua Google Drive para ver as compras e vendas e gravar as despesas no Excel.";
+    document.getElementById("driveConnectBtn").textContent = need === "folder" ? "Escolher pasta" : "Ligar Google Drive";
   }
 
   // First spreadsheet (by name) in the kind's Drive sub-folder, or null.
@@ -2094,7 +2100,7 @@
     s.classList.toggle("error", !!isError);
     var retry = document.getElementById("excelSyncRetryBtn");
     retry.hidden = !showRetry;
-    retry.textContent = window.QuadroDrive && !window.QuadroDrive.connected() ? "Tentar novamente" : "Gravar Excel agora";
+    retry.textContent = window.QuadroDrive && !window.QuadroDrive.connected() ? "Ligar Google Drive" : "Gravar Excel agora";
   }
 
   // The Excel files are written to the "Despesas" sub-folder of the Google Drive folder.
@@ -2224,7 +2230,7 @@
         var d = new Date(), at = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
         if (needDrive){
           updateDriveBanner();
-          setExcelStatus("Despesas por gravar no Excel: sem ligação ao Google Drive.", true, true);
+          setExcelStatus("Despesas por gravar no Excel: liga a tua Google Drive.", true, true);
         }
         else if (errors.length) setExcelStatus("Excel não atualizado: " + errors[0], true, true);
         else if (written.length) setExcelStatus("Excel atualizado às " + at + ": " + written.join(", "), false, false);
@@ -4205,6 +4211,12 @@
       else runExcelSync(true);
     });
     document.getElementById("driveConnectBtn").addEventListener("click", function(){ window.QuadroDrive.connect(); });
+    document.getElementById("driveManageBtn").addEventListener("click", function(){ window.QuadroDrive.connect(); });
+    // Drive linked, folder chosen or changed: read the files again and write pending Excel.
+    window.addEventListener("quadrodrive:change", function(){
+      updateDriveBanner();
+      if (window.QuadroDrive.connected()){ loadFolderData(); scheduleExcelSync(); }
+    });
     document.getElementById("expenseAmount").addEventListener("input", function(){
       document.getElementById("expenseAmountError").hidden = true;
     });

@@ -119,3 +119,20 @@ drop policy if exists "documents: delete own" on storage.objects;
 create policy "documents: delete own" on storage.objects
   for delete to authenticated
   using (bucket_id = 'documents' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+-- ─────────────────── Google Drive links (one per user) ───────────────────
+-- Written and read ONLY by the "drive" Edge Function (service role). The browser has no access:
+-- RLS is on and there are no policies for anon/authenticated. The Google refresh token is
+-- encrypted (AES-GCM) by the function with its DRIVE_TOKEN_KEY secret before it is stored.
+create table if not exists public.drive_links (
+  user_id       uuid        primary key references auth.users (id) on delete cascade,
+  google_email  text,
+  refresh_token text        not null,          -- encrypted, base64
+  folder_id     text,                          -- the user's chosen Drive folder
+  folder_name   text,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+
+alter table public.drive_links enable row level security;
+revoke all on public.drive_links from anon, authenticated;

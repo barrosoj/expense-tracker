@@ -1,22 +1,28 @@
-// Nuvanea — Google Drive proxy (Supabase Edge Function).
+// Nuvanea — Google Drive proxy (Supabase Edge Function), one Drive per user.
 //
-// The app never holds a Google token. It calls this function with its Supabase session, and the
-// function talks to Google Drive with a refresh token stored as a Supabase secret. Every request
-// is confined to ONE Drive folder (DRIVE_FOLDER_ID) and its sub-folders: anything outside it is
-// refused, even though the Google token itself could reach more.
+// Each user connects their OWN Google account once ("Ligar Google Drive" in the app) and picks
+// a folder in their Drive. The function keeps that user's Google refresh token encrypted in
+// public.drive_links (no browser access) and confines every request to that user's folder and
+// its sub-folders. The browser never holds a Google token, and no user can reach another
+// user's Drive: the token and the folder always come from the caller's own Supabase session.
 //
-// Secrets (Supabase → Edge Functions → Secrets, or `supabase secrets set`):
-//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET  OAuth "Desktop app" client from Google Cloud
-//   GOOGLE_REFRESH_TOKEN                    from scripts/google-drive-token.py
-//   DRIVE_FOLDER_ID                         the app's Drive folder (from its URL)
-//   ALLOWED_EMAILS                          comma-separated accounts that may use Drive (required)
-//   ALLOWED_ORIGINS                         optional; default: GitHub Pages + local server
-// SUPABASE_URL and SUPABASE_ANON_KEY are provided by Supabase.
+// Secrets (Supabase → Edge Functions → Secrets):
+//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET  Google Cloud OAuth client, type "Web application",
+//                                           redirect URI: <SUPABASE_URL>/functions/v1/drive/callback
+//   DRIVE_TOKEN_KEY                         long random string: encrypts tokens, signs OAuth state
+//   ALLOWED_EMAILS                          comma-separated accounts that may use Drive, or "*"
+//   ALLOWED_ORIGINS                         optional; default: nuvanea.com, GitHub Pages, local server
+// SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
 //
 // Deploy: supabase functions deploy drive --no-verify-jwt
-// (the function checks the session itself, which also works with the new JWT signing keys).
+// (the Google callback arrives without a session; every other route checks the session itself).
 //
-// API (all need "Authorization: Bearer <Supabase access token>"; "root" = DRIVE_FOLDER_ID):
+// API ("Authorization: Bearer <Supabase access token>" on all but /callback; "root" = the user's folder):
+//   GET  ?op=status                          → { linked, googleEmail, folderId, folderName }
+//   POST ?op=connect&return=<app url>        → { url }  (Google consent page to open)
+//   GET  /drive/callback?code&state          ← Google; redirects back to the app with ?drive=…
+//   PUT  ?op=folder&id=<folder id>           → { folderId, folderName }  (choose the folder)
+//   POST ?op=disconnect                      → { ok }  (revokes the Google token, forgets it)
 //   GET  ?op=list&folder=<id>                → { files:[{ id, name, mimeType, modifiedTime }] }
 //   POST ?op=mkdir&parent=<id>&name=<name>   → { id }
 //   GET  ?op=download&id=<id>                → file bytes (Google Sheets exported as .xlsx)
@@ -27,13 +33,16 @@ const UPLOAD = "https://www.googleapis.com/upload/drive/v3/";
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const SCOPE = "openid email https://www.googleapis.com/auth/drive";
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
-const MAX_DEPTH = 8; // how far below the app folder a file may sit
+const MAX_DEPTH = 8; // how far below the user's folder a file may sit
+const STATE_TTL_MS = 10 * 60_000;
 const DEFAULT_ORIGINS = "https://nuvanea.com,https://www.nuvanea.com,https://barrosoj.github.io,http://127.0.0.1:8080,http://localhost:8080";
 
 class HttpError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
+const notLinked = () => new HttpError(409, "Google Drive não ligado", "drive_not_linked");
 
 function env(name: string, required = true): string {
   const v = (Deno.env.get(name) || "").trim();
@@ -41,9 +50,50 @@ function env(name: string, required = true): string {
   return v;
 }
 
-// ---------- CORS ----------
+// ---------- small crypto helpers ----------
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+function b64url(bytes: Uint8Array): string {
+  let s = "";
+  bytes.forEach((b) => s += String.fromCharCode(b));
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function unb64url(s: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+async function sha256(text: string): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+}
+async function hmacKey(): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", await sha256("state:" + env("DRIVE_TOKEN_KEY")), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+async function aesKey(): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", await sha256("token:" + env("DRIVE_TOKEN_KEY")), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function sign(text: string): Promise<string> {
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(), enc.encode(text))));
+}
+async function encrypt(text: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(), enc.encode(text)));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv); out.set(ct, iv.length);
+  return b64url(out);
+}
+async function decrypt(blob: string): Promise<string> {
+  const raw = unb64url(blob);
+  return dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, await aesKey(), raw.slice(12)));
+}
+// PKCE verifier derived from the state nonce, so nothing has to be stored between connect and callback.
+async function pkceVerifier(nonce: string): Promise<string> { return await sign("pkce:" + nonce); }
+async function pkceChallenge(verifier: string): Promise<string> { return b64url(await sha256(verifier)); }
+
+// ---------- CORS / responses ----------
+function allowedOrigins(): string[] {
+  return (Deno.env.get("ALLOWED_ORIGINS") || DEFAULT_ORIGINS).split(",").map((s) => s.trim()).filter(Boolean);
+}
 function corsHeaders(req: Request): Record<string, string> {
-  const allowed = (Deno.env.get("ALLOWED_ORIGINS") || DEFAULT_ORIGINS).split(",").map((s) => s.trim()).filter(Boolean);
   const origin = req.headers.get("Origin") || "";
   const h: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
@@ -51,19 +101,26 @@ function corsHeaders(req: Request): Record<string, string> {
     "Access-Control-Max-Age": "600",
     "Vary": "Origin",
   };
-  if (allowed.includes(origin)) h["Access-Control-Allow-Origin"] = origin;
+  if (allowedOrigins().includes(origin)) h["Access-Control-Allow-Origin"] = origin;
   return h;
 }
-
 function json(req: Request, body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...corsHeaders(req), "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }
+// Only ever send people back to the app itself.
+function safeReturn(raw: string | null): string {
+  try {
+    const u = new URL(String(raw || ""));
+    if (allowedOrigins().includes(u.origin)) return u.origin + u.pathname;
+  } catch { /* fall through */ }
+  return allowedOrigins()[0] + "/";
+}
 
 // ---------- who is calling ----------
-async function requireAllowedUser(req: Request): Promise<string> {
+async function requireUser(req: Request): Promise<{ id: string; email: string }> {
   const auth = req.headers.get("Authorization") || "";
   if (!/^Bearer\s+\S+$/i.test(auth)) throw new HttpError(401, "sessão em falta");
   const res = await fetch(env("SUPABASE_URL") + "/auth/v1/user", {
@@ -73,84 +130,148 @@ async function requireAllowedUser(req: Request): Promise<string> {
   const user = await res.json();
   const email = String(user?.email || "").toLowerCase();
   const allowed = env("ALLOWED_EMAILS").toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
-  if (!email || !allowed.includes(email)) throw new HttpError(403, "esta conta não tem acesso ao Google Drive da aplicação");
-  return email;
+  if (!user?.id || !email || !(allowed.includes("*") || allowed.includes(email))) {
+    throw new HttpError(403, "esta conta não tem acesso ao Google Drive na aplicação");
+  }
+  return { id: String(user.id), email };
 }
 
-// ---------- Google access token (cached while this instance lives) ----------
-let cachedToken: { token: string; exp: number } | null = null;
+// ---------- drive_links table (service role, via PostgREST) ----------
+type Link = { user_id: string; google_email: string | null; refresh_token: string; folder_id: string | null; folder_name: string | null };
 
-async function googleToken(): Promise<string> {
-  if (cachedToken && cachedToken.exp > Date.now() + 60_000) return cachedToken.token;
+function dbHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const key = env("SUPABASE_SERVICE_ROLE_KEY");
+  const h: Record<string, string> = { apikey: key, "Content-Type": "application/json", ...extra };
+  if (key.startsWith("eyJ")) h.Authorization = "Bearer " + key; // legacy JWT service_role key
+  return h;
+}
+async function db(path: string, init: RequestInit = {}): Promise<Response> {
+  const res = await fetch(env("SUPABASE_URL") + "/rest/v1/" + path, { ...init, headers: dbHeaders(init.headers as Record<string, string>) });
+  if (!res.ok) {
+    console.error("drive_links", res.status, await res.text().catch(() => ""));
+    throw new HttpError(500, "erro ao guardar a ligação ao Google Drive");
+  }
+  return res;
+}
+async function getLink(userId: string): Promise<Link | null> {
+  const r = await db("drive_links?select=*&user_id=eq." + encodeURIComponent(userId));
+  const rows = await r.json();
+  return rows[0] || null;
+}
+async function saveLink(row: Partial<Link> & { user_id: string }): Promise<void> {
+  await db("drive_links?on_conflict=user_id", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify({ ...row, updated_at: new Date().toISOString() }),
+  });
+}
+async function updateLink(userId: string, fields: Partial<Link>): Promise<void> {
+  await db("drive_links?user_id=eq." + encodeURIComponent(userId), {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }),
+  });
+}
+async function deleteLink(userId: string): Promise<void> {
+  await db("drive_links?user_id=eq." + encodeURIComponent(userId), { method: "DELETE", headers: { Prefer: "return=minimal" } });
+  tokenCache.delete(userId);
+  for (const k of insideCache.keys()) if (k.startsWith(userId + ":")) insideCache.delete(k);
+}
+
+// ---------- Google access token per user (cached while this instance lives) ----------
+const tokenCache = new Map<string, { token: string; exp: number; refresh: string }>();
+
+async function googleToken(link: Link): Promise<string> {
+  const refresh = await decrypt(link.refresh_token);
+  const hit = tokenCache.get(link.user_id);
+  if (hit && hit.refresh === refresh && hit.exp > Date.now() + 60_000) return hit.token;
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: env("GOOGLE_CLIENT_ID"),
       client_secret: env("GOOGLE_CLIENT_SECRET"),
-      refresh_token: env("GOOGLE_REFRESH_TOKEN"),
+      refresh_token: refresh,
       grant_type: "refresh_token",
     }),
   });
   const j = await res.json().catch(() => ({}));
   if (!res.ok || !j.access_token) {
+    if (j?.error === "invalid_grant") { // the user revoked access, or the token expired: ask to reconnect
+      await deleteLink(link.user_id);
+      throw notLinked();
+    }
     console.error("google token refresh failed", res.status, j?.error);
-    throw new HttpError(502, "o servidor não conseguiu ligar ao Google Drive");
+    throw new HttpError(502, "não foi possível ligar ao Google Drive");
   }
-  cachedToken = { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 };
-  return cachedToken.token;
+  tokenCache.set(link.user_id, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000, refresh });
+  return j.access_token;
 }
 
-async function drive(url: string, init: RequestInit = {}): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", "Bearer " + (await googleToken()));
-  const res = await fetch(url, { ...init, headers });
-  if (res.ok) return res;
-  const j = await res.json().catch(() => ({}));
-  if (res.status === 404) throw new HttpError(404, "ficheiro ou pasta do Google Drive não encontrado");
-  throw new HttpError(502, j?.error?.message || "erro " + res.status + " no Google Drive");
+// A Drive client bound to ONE user's token and folder.
+function driveFor(link: Link) {
+  const root = link.folder_id || "";
+  const key = (id: string) => link.user_id + ":" + id;
+
+  async function call(url: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", "Bearer " + (await googleToken(link)));
+    const res = await fetch(url, { ...init, headers });
+    if (res.ok) return res;
+    const j = await res.json().catch(() => ({}));
+    if (res.status === 404) throw new HttpError(404, "ficheiro ou pasta do Google Drive não encontrado");
+    throw new HttpError(502, j?.error?.message || "erro " + res.status + " no Google Drive");
+  }
+  async function meta(id: string) {
+    const r = await call(API + "files/" + encodeURIComponent(id) + "?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed");
+    return await r.json() as { id: string; name: string; mimeType: string; parents?: string[]; trashed?: boolean };
+  }
+  async function isInside(id: string, depth = 0): Promise<boolean> {
+    if (root && id === root) return true;
+    if (!root || depth >= MAX_DEPTH) return false;
+    const hit = insideCache.get(key(id));
+    if (hit && Date.now() - hit.at < 5 * 60_000) return hit.ok;
+    let ok = false;
+    try {
+      const m = await meta(id);
+      if (!m.trashed) {
+        for (const p of m.parents || []) if (await isInside(p, depth + 1)) { ok = true; break; }
+      }
+    } catch (e) {
+      if (!(e instanceof HttpError && e.status === 404)) throw e;
+    }
+    insideCache.set(key(id), { ok, at: Date.now() });
+    return ok;
+  }
+  return {
+    root, call, meta,
+    resolve(raw: string | null, what: string): string {
+      if (!root) throw new HttpError(409, "escolhe primeiro a pasta da tua Google Drive", "drive_no_folder");
+      const id = raw === "root" ? root : String(raw || "");
+      if (!ID_RE.test(id)) throw new HttpError(400, what + " inválido");
+      return id;
+    },
+    async requireInside(id: string) {
+      if (!(await isInside(id))) throw new HttpError(403, "fora da tua pasta no Google Drive");
+    },
+    markInside(id: string) { insideCache.set(key(id), { ok: true, at: Date.now() }); },
+    async listChildren(folderId: string) {
+      const params = new URLSearchParams({
+        q: q(folderId) + " in parents and trashed = false",
+        fields: "files(id,name,mimeType,modifiedTime)",
+        pageSize: "1000",
+        orderBy: "name",
+        supportsAllDrives: "true",
+        includeItemsFromAllDrives: "true",
+      });
+      const j = await (await call(API + "files?" + params)).json();
+      return (j.files || []) as { id: string; name: string; mimeType: string; modifiedTime: string }[];
+    },
+  };
 }
 
-// ---------- confinement to the app folder ----------
 const ID_RE = /^[A-Za-z0-9_-]{10,100}$/;
 const insideCache = new Map<string, { ok: boolean; at: number }>();
-
-function resolveId(raw: string | null, what: string): string {
-  const id = raw === "root" ? env("DRIVE_FOLDER_ID") : String(raw || "");
-  if (!ID_RE.test(id)) throw new HttpError(400, what + " inválido");
-  return id;
-}
-
-async function meta(id: string): Promise<{ id: string; name: string; mimeType: string; parents?: string[]; trashed?: boolean }> {
-  const r = await drive(API + "files/" + encodeURIComponent(id) + "?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed");
-  return r.json();
-}
-
-// True if `id` is the app folder or sits (at most MAX_DEPTH levels) inside it.
-async function isInsideRoot(id: string, depth = 0): Promise<boolean> {
-  const root = env("DRIVE_FOLDER_ID");
-  if (id === root) return true;
-  if (depth >= MAX_DEPTH) return false;
-  const hit = insideCache.get(id);
-  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.ok;
-  let ok = false;
-  try {
-    const m = await meta(id);
-    if (!m.trashed) {
-      for (const p of m.parents || []) {
-        if (await isInsideRoot(p, depth + 1)) { ok = true; break; }
-      }
-    }
-  } catch (e) {
-    if (!(e instanceof HttpError && e.status === 404)) throw e;
-  }
-  insideCache.set(id, { ok, at: Date.now() });
-  return ok;
-}
-
-async function requireInside(id: string): Promise<void> {
-  if (!(await isInsideRoot(id))) throw new HttpError(403, "fora da pasta da aplicação no Google Drive");
-}
 
 function q(s: string): string { return "'" + s.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'"; }
 
@@ -160,61 +281,181 @@ function cleanName(raw: string | null, re: RegExp): string {
   return name;
 }
 
-async function listChildren(folderId: string) {
-  const params = new URLSearchParams({
-    q: q(folderId) + " in parents and trashed = false",
-    fields: "files(id,name,mimeType,modifiedTime)",
-    pageSize: "1000",
-    orderBy: "name",
-    supportsAllDrives: "true",
-    includeItemsFromAllDrives: "true",
-  });
-  const j = await (await drive(API + "files?" + params)).json();
-  return (j.files || []) as { id: string; name: string; mimeType: string; modifiedTime: string }[];
+async function linkedDrive(userId: string) {
+  const link = await getLink(userId);
+  if (!link) throw notLinked();
+  return driveFor(link);
 }
 
-// ---------- operations ----------
-async function opList(req: Request, url: URL) {
-  const folder = resolveId(url.searchParams.get("folder"), "pasta");
-  await requireInside(folder);
-  const files = await listChildren(folder);
-  // Children of an approved folder are inside it too: skip the parent walk for them later.
-  files.forEach((f) => insideCache.set(f.id, { ok: true, at: Date.now() }));
+// ---------- account operations ----------
+async function opStatus(req: Request, _url: URL, user: { id: string }) {
+  const link = await getLink(user.id);
+  return json(req, {
+    linked: !!link,
+    googleEmail: link?.google_email || null,
+    folderId: link?.folder_id || null,
+    folderName: link?.folder_name || null,
+  });
+}
+
+function redirectUri(): string { return env("SUPABASE_URL").replace(/\/+$/, "") + "/functions/v1/drive/callback"; }
+
+async function opConnect(req: Request, url: URL, user: { id: string; email: string }) {
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const payload = b64url(enc.encode(JSON.stringify({ u: user.id, r: safeReturn(url.searchParams.get("return")), e: Date.now() + STATE_TTL_MS, n: nonce })));
+  const state = payload + "." + await sign(payload);
+  const params = new URLSearchParams({
+    client_id: env("GOOGLE_CLIENT_ID"),
+    redirect_uri: redirectUri(),
+    response_type: "code",
+    scope: SCOPE,
+    access_type: "offline",
+    prompt: "consent",
+    include_granted_scopes: "true",
+    login_hint: user.email,
+    state,
+    code_challenge: await pkceChallenge(await pkceVerifier(nonce)),
+    code_challenge_method: "S256",
+  });
+  return json(req, { url: "https://accounts.google.com/o/oauth2/v2/auth?" + params });
+}
+
+async function readState(state: string): Promise<{ u: string; r: string; e: number; n: string } | null> {
+  const [payload, sig] = String(state || "").split(".");
+  if (!payload || !sig) return null;
+  const ok = await crypto.subtle.verify("HMAC", await hmacKey(), unb64url(sig), enc.encode(payload));
+  if (!ok) return null;
+  try {
+    const s = JSON.parse(dec.decode(unb64url(payload)));
+    return s && typeof s.u === "string" && typeof s.n === "string" && Number(s.e) > Date.now() ? s : null;
+  } catch { return null; }
+}
+
+function back(to: string, result: string): Response {
+  return new Response(null, { status: 302, headers: { Location: to + "?drive=" + result, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+}
+
+// Google sends the browser here after the consent page. No Supabase session: the signed,
+// short-lived state says which user started it.
+async function callback(url: URL): Promise<Response> {
+  const s = await readState(url.searchParams.get("state") || "");
+  if (!s) return back(allowedOrigins()[0] + "/", "error");
+  const to = safeReturn(s.r);
+  if (url.searchParams.get("error")) return back(to, url.searchParams.get("error") === "access_denied" ? "cancelled" : "error");
+  const code = url.searchParams.get("code");
+  if (!code) return back(to, "error");
+
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code,
+      client_id: env("GOOGLE_CLIENT_ID"),
+      client_secret: env("GOOGLE_CLIENT_SECRET"),
+      redirect_uri: redirectUri(),
+      grant_type: "authorization_code",
+      code_verifier: await pkceVerifier(s.n),
+    }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || !j.refresh_token) {
+    console.error("google code exchange failed", res.status, j?.error);
+    return back(to, "error");
+  }
+  if (!String(j.scope || "").split(" ").includes("https://www.googleapis.com/auth/drive")) return back(to, "noscope");
+
+  // The id_token comes straight from Google's token endpoint over TLS: its email is trustworthy here.
+  let googleEmail: string | null = null;
+  try { googleEmail = JSON.parse(dec.decode(unb64url(String(j.id_token).split(".")[1]))).email || null; } catch { /* optional */ }
+
+  const previous = await getLink(s.u);
+  const sameAccount = previous && previous.google_email && previous.google_email === googleEmail;
+  await saveLink({
+    user_id: s.u,
+    google_email: googleEmail,
+    refresh_token: await encrypt(j.refresh_token),
+    // Another Google account: its Drive won't have the old folder, so it must be chosen again.
+    folder_id: sameAccount ? previous!.folder_id : null,
+    folder_name: sameAccount ? previous!.folder_name : null,
+  });
+  tokenCache.delete(s.u);
+  for (const k of insideCache.keys()) if (k.startsWith(s.u + ":")) insideCache.delete(k);
+  return back(to, "connected");
+}
+
+async function opFolder(req: Request, url: URL, user: { id: string }) {
+  const id = String(url.searchParams.get("id") || "");
+  if (!ID_RE.test(id)) throw new HttpError(400, "link ou id da pasta inválido");
+  const link = await getLink(user.id);
+  if (!link) throw notLinked();
+  const d = driveFor(link);
+  const m = await d.meta(id);
+  if (m.mimeType !== FOLDER_MIME || m.trashed) throw new HttpError(400, "isso não é uma pasta do Google Drive");
+  await updateLink(user.id, { folder_id: m.id, folder_name: m.name });
+  for (const k of insideCache.keys()) if (k.startsWith(user.id + ":")) insideCache.delete(k);
+  return json(req, { folderId: m.id, folderName: m.name });
+}
+
+async function opDisconnect(req: Request, _url: URL, user: { id: string }) {
+  const link = await getLink(user.id);
+  if (link) {
+    try {
+      await fetch("https://oauth2.googleapis.com/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: await decrypt(link.refresh_token) }),
+      });
+    } catch (e) { console.error("google revoke failed", e); }
+    await deleteLink(user.id);
+  }
+  return json(req, { ok: true });
+}
+
+// ---------- file operations (always inside the caller's own folder) ----------
+async function opList(req: Request, url: URL, user: { id: string }) {
+  const d = await linkedDrive(user.id);
+  const folder = d.resolve(url.searchParams.get("folder"), "pasta");
+  await d.requireInside(folder);
+  const files = await d.listChildren(folder);
+  files.forEach((f) => d.markInside(f.id));
   return json(req, { files });
 }
 
-async function opMkdir(req: Request, url: URL) {
-  const parent = resolveId(url.searchParams.get("parent"), "pasta");
+async function opMkdir(req: Request, url: URL, user: { id: string }) {
+  const d = await linkedDrive(user.id);
+  const parent = d.resolve(url.searchParams.get("parent"), "pasta");
   const name = cleanName(url.searchParams.get("name"), /^[\p{L}\p{N} ._-]+$/u);
-  await requireInside(parent);
-  const existing = (await listChildren(parent)).find((f) => f.mimeType === FOLDER_MIME && f.name.toLowerCase() === name.toLowerCase());
+  await d.requireInside(parent);
+  const existing = (await d.listChildren(parent)).find((f) => f.mimeType === FOLDER_MIME && f.name.toLowerCase() === name.toLowerCase());
   if (existing) return json(req, { id: existing.id });
-  const r = await drive(API + "files?supportsAllDrives=true&fields=id", {
+  const r = await d.call(API + "files?supportsAllDrives=true&fields=id", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parent] }),
   });
   const j = await r.json();
-  insideCache.set(j.id, { ok: true, at: Date.now() });
+  d.markInside(j.id);
   return json(req, { id: j.id });
 }
 
-async function opDownload(req: Request, url: URL) {
-  const id = resolveId(url.searchParams.get("id"), "ficheiro");
-  await requireInside(id);
-  const m = await meta(id);
+async function opDownload(req: Request, url: URL, user: { id: string }) {
+  const d = await linkedDrive(user.id);
+  const id = d.resolve(url.searchParams.get("id"), "ficheiro");
+  await d.requireInside(id);
+  const m = await d.meta(id);
   if (m.mimeType === FOLDER_MIME) throw new HttpError(400, "é uma pasta");
   const src = m.mimeType === SHEET_MIME
     ? API + "files/" + encodeURIComponent(id) + "/export?mimeType=" + encodeURIComponent(XLSX_MIME)
     : API + "files/" + encodeURIComponent(id) + "?alt=media&supportsAllDrives=true";
-  const r = await drive(src);
+  const r = await d.call(src);
   return new Response(r.body, {
     headers: { ...corsHeaders(req), "Content-Type": "application/octet-stream", "Cache-Control": "no-store" },
   });
 }
 
-async function opUpload(req: Request, url: URL) {
-  const folder = resolveId(url.searchParams.get("folder"), "pasta");
+async function opUpload(req: Request, url: URL, user: { id: string }) {
+  const d = await linkedDrive(user.id);
+  const folder = d.resolve(url.searchParams.get("folder"), "pasta");
   const name = cleanName(url.searchParams.get("name"), /^[\p{L}\p{N} ._()-]+\.xlsx$/iu);
   const declared = Number(req.headers.get("Content-Length") || 0);
   if (declared > MAX_UPLOAD_BYTES) throw new HttpError(413, "ficheiro demasiado grande");
@@ -222,11 +463,11 @@ async function opUpload(req: Request, url: URL) {
   if (!bytes.length || bytes.length > MAX_UPLOAD_BYTES) throw new HttpError(413, "ficheiro vazio ou demasiado grande");
   // .xlsx files are zip archives: refuse anything else.
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new HttpError(400, "não é um ficheiro .xlsx");
-  await requireInside(folder);
+  await d.requireInside(folder);
 
-  const existing = (await listChildren(folder)).find((f) => f.name === name && f.mimeType !== FOLDER_MIME);
+  const existing = (await d.listChildren(folder)).find((f) => f.name === name && f.mimeType !== FOLDER_MIME);
   if (existing) {
-    await drive(UPLOAD + "files/" + encodeURIComponent(existing.id) + "?uploadType=media&supportsAllDrives=true", {
+    await d.call(UPLOAD + "files/" + encodeURIComponent(existing.id) + "?uploadType=media&supportsAllDrives=true", {
       method: "PATCH", headers: { "Content-Type": XLSX_MIME }, body: bytes,
     });
     return json(req, { id: existing.id });
@@ -239,15 +480,20 @@ async function opUpload(req: Request, url: URL) {
     bytes,
     "\r\n--" + boundary + "--",
   ]);
-  const r = await drive(UPLOAD + "files?uploadType=multipart&supportsAllDrives=true&fields=id", {
+  const r = await d.call(UPLOAD + "files?uploadType=multipart&supportsAllDrives=true&fields=id", {
     method: "POST", headers: { "Content-Type": "multipart/related; boundary=" + boundary }, body,
   });
   const j = await r.json();
-  insideCache.set(j.id, { ok: true, at: Date.now() });
+  d.markInside(j.id);
   return json(req, { id: j.id });
 }
 
-const ROUTES: Record<string, { method: string; run: (req: Request, url: URL) => Promise<Response> }> = {
+type Op = (req: Request, url: URL, user: { id: string; email: string }) => Promise<Response>;
+const ROUTES: Record<string, { method: string; run: Op }> = {
+  status: { method: "GET", run: opStatus },
+  connect: { method: "POST", run: opConnect },
+  folder: { method: "PUT", run: opFolder },
+  disconnect: { method: "POST", run: opDisconnect },
   list: { method: "GET", run: opList },
   mkdir: { method: "POST", run: opMkdir },
   download: { method: "GET", run: opDownload },
@@ -256,15 +502,22 @@ const ROUTES: Record<string, { method: string; run: (req: Request, url: URL) => 
 
 export async function handler(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(req) });
+  const url = new URL(req.url);
   try {
-    const url = new URL(req.url);
+    if (/\/callback\/?$/.test(url.pathname)) {
+      if (req.method !== "GET") throw new HttpError(405, "método não permitido");
+      try { return await callback(url); } catch (e) {
+        console.error("drive callback failed", e);
+        return back(allowedOrigins()[0] + "/", "error");
+      }
+    }
     const route = ROUTES[url.searchParams.get("op") || ""];
     if (!route) throw new HttpError(404, "operação desconhecida");
     if (req.method !== route.method) throw new HttpError(405, "método não permitido");
-    await requireAllowedUser(req);
-    return await route.run(req, url);
+    const user = await requireUser(req);
+    return await route.run(req, url, user);
   } catch (e) {
-    if (e instanceof HttpError) return json(req, { error: e.message }, e.status);
+    if (e instanceof HttpError) return json(req, { error: e.message, code: e.code }, e.status);
     console.error("drive function failed", e);
     return json(req, { error: "erro interno" }, 500);
   }
