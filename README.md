@@ -30,3 +30,22 @@ Abre o endereço acima no navegador e inicia sessão com a tua conta Google. Par
 - Os documentos anexados a projetos ficam guardados apenas no dispositivo onde foram adicionados; não são sincronizados nem incluídos nas cópias de segurança.
 - A aplicação necessita de internet para iniciar sessão e sincronizar. Sem ligação, podes continuar a usar os dados locais que já estão nesse dispositivo.
 - A sessão de duas horas é controlada pela aplicação neste dispositivo. A aplicação não substitui aconselhamento contabilístico ou fiscal.
+
+## Google Drive (configuração, uma vez)
+
+Cada utilizador liga a **sua própria** Google Drive e escolhe uma pasta (botão **Google Drive** na conta, ou o aviso no Início). É nessa pasta que a app lê as Compras e Vendas e grava as Despesas em Excel. O navegador nunca recebe um token do Google: a app fala com a função `drive` do Supabase (`supabase/functions/drive`), que guarda o token de cada utilizador **encriptado** na tabela `drive_links` (sem acesso a partir do navegador) e só mexe na pasta escolhida por esse utilizador e nas suas subpastas.
+
+Configuração do servidor (uma vez, para todos os utilizadores):
+
+1. **Base de dados:** corre outra vez `supabase/schema.sql` no SQL Editor do Supabase (cria a tabela `drive_links`).
+2. **Google Cloud:** no projeto com a Drive API ativa, cria um cliente OAuth do tipo **"Aplicação Web"** com o URI de redirecionamento `https://koqetdjtgecjpmckzeld.supabase.co/functions/v1/drive/callback`.
+3. **Ecrã de consentimento:** preenche o Branding (`https://nuvanea.com/`, política `https://nuvanea.com/privacy.html`, domínio autorizado `nuvanea.com`) e **publica a app**. Em "Testing" só entram os utilizadores de teste e os tokens expiram ao fim de 7 dias. O acesso total à Drive é um âmbito "restrito": sem verificação da Google, a app funciona para até 100 utilizadores com o aviso "app não verificada".
+4. **Segredos da função** (Supabase → Edge Functions → Secrets):
+   - `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` do cliente do passo 2;
+   - `DRIVE_TOKEN_KEY`: um texto aleatório longo (por exemplo, o resultado de `openssl rand -base64 48`). Encripta os tokens: se o mudares, todos os utilizadores têm de voltar a ligar a Drive;
+   - `ALLOWED_EMAILS`: as contas da app que podem usar a Drive, separadas por vírgulas, ou `*` para todas.
+   - Opcional: `ALLOWED_ORIGINS`.
+5. **Publicar:** `supabase functions deploy drive --no-verify-jwt` (o regresso do Google chega sem sessão; todas as outras operações verificam a sessão na própria função).
+6. **Limpeza:** no cliente OAuth antigo, remove `https://nuvanea.com/drive-auth.html` (a página já não existe).
+
+Testes da função: `deno test --allow-env supabase/functions/drive/index.test.ts`.

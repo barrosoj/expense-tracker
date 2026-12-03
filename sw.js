@@ -1,6 +1,6 @@
 // Service worker: caches the app shell so the app works offline once loaded.
 // Bump CACHE_VERSION whenever an app-shell file changes.
-var CACHE_VERSION = "v59";
+var CACHE_VERSION = "v62";
 var CACHE_NAME = "quadro-tarefas-" + CACHE_VERSION;
 var APP_SHELL = [
   "./",
@@ -13,6 +13,7 @@ var APP_SHELL = [
   "./receipt.js",
   "./invoice-qr.js",
   "./vendor/jsqr.js",
+  "./vendor/tesseract/tesseract.min.js",
   "./xlsx-reader.js",
   "./excel-writer.js",
   "./drive.js",

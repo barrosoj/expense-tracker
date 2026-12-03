@@ -17,9 +17,8 @@ window.APP_CONFIG = {
   // false = the email-code form never creates accounts (only used when emailLogin is true).
   allowEmailSignUp: false,
 
-  // Google Drive folder that holds the Excel files (sub-folders Compras, Vendas, Despesas).
-  // googleClientId: OAuth "Web application" client from Google Cloud (Drive API enabled),
-  // with redirect URIs .../drive-auth.html. Not a secret. Leave empty to turn Drive off.
-  googleClientId: "848741391394-dbb13qqche8cq6ri01dn66am0oib9u6v.apps.googleusercontent.com",
-  googleDriveFolderId: "1rT1q2nSewo-kvlWPzjKplmEXXI5WwcgC"
+  // true = each user can connect their own Google Drive and pick a folder for the Excel files,
+  // through the "drive" Supabase Edge Function (supabase/functions/drive). Google credentials
+  // live only in that function's secrets and database table, never in the browser.
+  googleDrive: true
 };
