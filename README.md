@@ -51,10 +51,22 @@ Server setup (once, for all users):
 4. **Function secrets** (Supabase → Edge Functions → Secrets):
    - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from the client in step 2;
    - `DRIVE_TOKEN_KEY`: a long random string (for example the output of `openssl rand -base64 48`). It encrypts the tokens: if you change it, every user has to link Drive again;
-   - `ALLOWED_EMAILS`: the app accounts allowed to use Drive, comma-separated, or `*` for all.
+   - `ALLOWED_EMAILS`: the app accounts allowed to use Drive, comma-separated (prefer explicit addresses over `*`, which allows every account).
    - Optional: `ALLOWED_ORIGINS`.
-5. **Deploy:** `supabase functions deploy drive --no-verify-jwt` (Google's redirect back arrives without a session; every other operation checks the session inside the function).
+5. **Deploy:** `supabase functions deploy drive --no-verify-jwt` (Google's redirect back arrives without a session; every other operation checks the session inside the function). When a change touches both the app and the function, merge the app first (wait for GitHub Pages to publish it), then deploy the function.
 6. **Clean-up:** in the old OAuth client, remove `https://nuvanea.com/drive-auth.html` (the page no longer exists).
+
+## Security
+
+How the points raised in barrosoj/nuvanea#14 are handled, and what has to be done outside the code.
+
+- **Linking Drive is bound to the browser that started it.** Google's consent page sends the browser back with a sealed, short-lived pending link; the app confirms it with the same user's session and a secret that only the starting browser holds. A consent link sent to someone else links nothing, and that person's Google grant is revoked.
+- **Clickjacking:** GitHub Pages cannot send `X-Frame-Options` or `frame-ancestors`, so `frame-guard.js` hides the app (and tries to take over the window) when another site frames it. `Strict-Transport-Security` (HSTS) also needs a proxy that can set headers, such as Cloudflare in front of GitHub Pages.
+- **Public source code:** the repository and the site are public, so never commit secrets: they live only in Supabase (Edge Functions → Secrets). In GitHub → Settings → Advanced Security, turn on **Secret Protection** (secret scanning) and **Push protection**. Making the repository private would hide the code, but GitHub Pages on a private repository needs a paid plan.
+- **Drive access is the full `drive` scope.** The function confines every request to the chosen folder, but a stolen refresh token reaches the whole Drive. Keep `DRIVE_TOKEN_KEY` and the Supabase service role key only in Supabase; if either may have leaked, rotate the service role key (Supabase → Project Settings → API Keys) and `DRIVE_TOKEN_KEY` (every user then links Drive again). The narrower `drive.file` scope would need the Google Picker to choose the folder.
+- **Accounts:** in Supabase → Authentication → Sign In / Providers, turn off **Allow new users to sign up**, and set `ALLOWED_EMAILS` to explicit addresses.
+- **Email spoofing (DMARC):** the domain has SPF but no DMARC record. In the DNS zone (Amen), add a TXT record named `_dmarc` with `v=DMARC1; p=quarantine; rua=mailto:<an address of yours for reports>`.
+- **Author email in commits:** in GitHub → Settings → Emails, turn on **Keep my email addresses private** and **Block command line pushes that expose my email**, and commit with the `…@users.noreply.github.com` address GitHub shows there (`git config --global user.email <that address>`). Commits already pushed keep the old address.
 
 ## Running locally
 
@@ -62,7 +74,7 @@ Server setup (once, for all users):
 
 ## Tests
 
-Before every pull request, run the standard checks (syntax, versions and service worker, the `drive` function, Excel read/write, the app in a browser with a fake Google Drive, and app updates with mixed file versions):
+Before every pull request, run the standard checks (commit messages, syntax, versions and service worker, the `drive` function, Excel read/write, the app in a browser with a fake Google Drive, app updates with mixed file versions, and the clickjacking guard):
 
 ```bash
 bash tests/run.sh origin/main
