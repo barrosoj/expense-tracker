@@ -202,7 +202,8 @@
         .then(function(r){ return r.json(); }).then(function(j){ return j.id; });
     });
     folderCache[key] = p;
-    p.catch(function(){ delete folderCache[key]; });
+    // A folder that isn't there (yet) is looked up again next time.
+    p.then(function(id){ if (!id) delete folderCache[key]; }, function(){ delete folderCache[key]; });
     return p;
   }
 
@@ -233,6 +234,7 @@
     findFolder: findFolder,
     download: download,
     upload: upload,
+    isNativeSheet: function(f){ return f.mimeType === SHEET_MIME; },
     isSpreadsheet: function(f){ return f.mimeType === SHEET_MIME || /\.(xlsx|csv)$/i.test(f.name); }
   };
 })();

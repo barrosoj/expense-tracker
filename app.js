@@ -525,14 +525,17 @@
     document.getElementById("driveConnectBtn").textContent = need === "folder" ? "Escolher pasta" : "Ligar Google Drive";
   }
 
-  // First spreadsheet (by name) in the kind's Drive sub-folder, or null.
+  // First spreadsheet (by name) in the kind's Drive sub-folder, or null. The file carries
+  // folderId (the sub-folder it is in).
   function findFolderFile(kind){
     var D = window.QuadroDrive;
     return D.findFolder(DATA_FOLDERS[kind], false).then(function(folderId){
       if (!folderId) return null;
       return D.listChildren(folderId).then(function(files){
         var sheets = files.filter(function(f){ return D.isSpreadsheet(f) && f.name.indexOf("~$") !== 0; });
-        return sheets.length ? sheets[0] : null;
+        if (!sheets.length) return null;
+        sheets[0].folderId = folderId;
+        return sheets[0];
       });
     });
   }
@@ -589,6 +592,135 @@
     return folderLoad;
   }
 
+  // ---------- default folders and files in the user's Drive folder ----------
+  // When the Drive folder is connected, the app makes sure it has the sub-folders Compras, Vendas
+  // and Despesas, each with its Excel (copied from the blank models in /modelos). Only what is
+  // missing is created: existing folders and files are never changed.
+  var DRIVE_LAYOUT = [
+    { names:DATA_FOLDERS.compra, files:["Compras.xlsx"], anySheet:true },
+    { names:DATA_FOLDERS.venda, files:["Vendas.xlsx"], anySheet:true },
+    { names:["Despesas"], files:["Despesas.xlsx", "Combustiveis.xlsx"] }
+  ];
+  var driveSetup = {}; // Drive folder id → promise (once per session)
+
+  function modelFile(name){
+    return fetch("modelos/" + encodeURIComponent(name), { cache:"no-cache" }).then(function(r){
+      if (!r.ok) throw new Error("modelo " + name + " indisponível");
+      return r.arrayBuffer();
+    });
+  }
+
+  function ensureDriveStructure(){
+    var D = window.QuadroDrive;
+    if (!D || !D.connected()) return Promise.resolve([]);
+    var key = (D.info() || {}).folderId;
+    if (driveSetup[key]) return driveSetup[key];
+    var created = [];
+    var chain = Promise.resolve();
+    DRIVE_LAYOUT.forEach(function(part){
+      chain = chain.then(function(){
+        // Same lookup (and cache) as the rest of the app, so the folder is never created twice.
+        var folder = part.names[0] === "Despesas" ? despesasFolder() : D.findFolder(part.names, true);
+        return folder.then(function(folderId){
+          return D.listChildren(folderId).then(function(files){
+            var missing = part.files.filter(function(name){
+              if (part.anySheet) return !files.some(function(f){ return D.isSpreadsheet(f) && f.name.indexOf("~$") !== 0; });
+              return !files.some(function(f){ return f.name === name; });
+            });
+            return missing.reduce(function(p, name){
+              return p.then(function(){ return modelFile(name); })
+                .then(function(buf){ return D.upload(folderId, name, buf); })
+                .then(function(){ created.push(part.names[0] + "/" + name); });
+            }, Promise.resolve());
+          });
+        });
+      });
+    });
+    driveSetup[key] = chain.then(function(){ return created; }, function(e){
+      delete driveSetup[key];
+      console.error("estrutura da Drive falhou", e);
+      return created;
+    });
+    return driveSetup[key];
+  }
+
+  // ---------- entering purchases and sales (written to the Excel files in the Drive) ----------
+  var folderWrite = Promise.resolve(); // one write at a time
+
+  function amountForPrompt(n){ return n === null || n === undefined ? "" : String(Math.round(n * 100) / 100).replace(".", ","); }
+
+  function writeFolderValue(kind, o){
+    var D = window.QuadroDrive;
+    return findFolderFile(kind).then(function(file){
+      if (!file){
+        // No Excel yet: start from the blank model.
+        var name = kind === "venda" ? "Vendas.xlsx" : "Compras.xlsx";
+        return D.findFolder(DATA_FOLDERS[kind], true).then(function(folderId){
+          return modelFile(name).then(function(buf){ return { folderId:folderId, name:name, bytes:buf }; });
+        });
+      }
+      if (D.isNativeSheet(file) || !/\.xlsx$/i.test(file.name))
+        throw new Error("o ficheiro " + file.name + " não é um Excel (.xlsx). Converte-o para .xlsx ou altera-o na Drive");
+      return D.download(file).then(function(buf){ return { folderId:file.folderId, name:file.name, bytes:buf }; });
+    }).then(function(f){
+      return window.QuadroExcel.setMonthValue(f.bytes, o).then(function(bytes){ return D.upload(f.folderId, f.name, bytes); });
+    });
+  }
+
+  function editFolderValue(kind, brand){
+    if (!driveReady()){ if (window.QuadroDrive) window.QuadroDrive.connect(); return; }
+    var year = todayStr().slice(0, 4);
+    if (homeMonth.slice(0, 4) !== year){
+      alert("Só dá para registar valores de " + year + ": o Excel tem uma coluna por cada mês do ano atual.");
+      return;
+    }
+    var current;
+    if (kind === "venda") current = mySales[homeMonth];
+    else {
+      var md = salesData[homeMonth] || {}, entry = md[findBrandKey(md, brand)];
+      current = entry ? entry.compra : null;
+    }
+    var title = kind === "venda"
+      ? "Valor de venda de " + monthLabel(homeMonth)
+      : "Compras de " + brand + " em " + monthLabel(homeMonth);
+    var text = window.prompt(title + " (em €; deixa vazio para apagar):", amountForPrompt(current));
+    if (text === null) return;
+    var value = text.trim() === "" ? null : parseFileAmount(text);
+    if (text.trim() !== "" && (value === null || value < 0)){ alert("Valor inválido: " + text); return; }
+    var month = parseInt(homeMonth.slice(5), 10), ym = homeMonth;
+    setHomeEditBusy(true);
+    folderWrite = folderWrite.then(function(){
+      return writeFolderValue(kind, { kind:kind, label:brand, month:month, value:value });
+    }).then(function(){
+      if (kind === "venda") mySales[ym] = value;
+      else {
+        salesData[ym] = salesData[ym] || {};
+        salesData[ym][findBrandKey(salesData[ym], brand) || brand] = { compra:value };
+      }
+      setHomeImportStatus(kind, "", false);
+    }).catch(function(e){
+      if (e && e.notConnected){ updateDriveBanner(); return; }
+      alert("Não foi possível gravar no Excel de " + KIND_LABEL[kind] + ": " + (e && e.message ? e.message : e) + ".");
+    }).then(function(){
+      setHomeEditBusy(false);
+      if (currentView === "home") renderHome();
+    });
+  }
+
+  function addPurchase(){
+    var brands = brandList();
+    var name = window.prompt("Marca da compra (" + brands.join(", ") + ", ou uma marca nova):", "");
+    if (name === null || !name.trim()) return;
+    name = name.trim();
+    var same = brands.filter(function(b){ return b.toLowerCase() === name.toLowerCase(); })[0];
+    editFolderValue("compra", same || name);
+  }
+
+  function setHomeEditBusy(busy){
+    ["homeSaleEditBtn", "homePurchaseAddBtn"].forEach(function(id){ document.getElementById(id).disabled = busy; });
+    Array.prototype.forEach.call(document.querySelectorAll("#homeBrandList button"), function(b){ b.disabled = busy; });
+  }
+
   function shiftHomeMonth(delta){
     var parts = homeMonth.split("-");
     var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1 + delta, 1);
@@ -613,6 +745,13 @@
     document.getElementById("homeSaleHint").textContent = hasSale
       ? "As minhas vendas em " + monthLabel(homeMonth)
       : (driveReady() ? "Sem valor de venda para este mês" : DRIVE_HINT);
+    // Values can be entered for the months of the current year (the Excel has one column per month).
+    var editable = driveReady() && homeMonth.slice(0, 4) === todayStr().slice(0, 4);
+    var saleEdit = document.getElementById("homeSaleEditBtn");
+    saleEdit.hidden = !editable;
+    saleEdit.textContent = hasSale ? "Alterar valor de venda" : "+ Registar valor de venda";
+    document.getElementById("homePurchaseAddBtn").hidden = !editable;
+    document.getElementById("homePurchaseEditHint").hidden = !editable;
 
     var rows = brands.map(function(b){
       var entry = monthData[findBrandKey(monthData, b)];
@@ -649,8 +788,13 @@
       var fill = el("span", "home-brand-bar-fill");
       fill.style.width = (r.compra !== null && maxBuy > 0 ? Math.max(2, Math.round(r.compra / maxBuy * 100)) : 0) + "%";
       bar.appendChild(fill);
-      var value = el("span", "home-brand-value mono");
+      var value = el(editable ? "button" : "span", "home-brand-value mono");
       value.textContent = r.compra !== null ? formatCurrency(r.compra) : "—";
+      if (editable){
+        value.type = "button";
+        value.title = "Alterar as compras de " + r.brand + " em " + monthLabel(homeMonth);
+        value.addEventListener("click", function(){ editFolderValue("compra", r.brand); });
+      }
       li.appendChild(name);
       li.appendChild(bar);
       li.appendChild(value);
@@ -4098,6 +4242,8 @@
       if (e.key === "Enter"){ e.preventDefault(); addPointDraft(); }
     });
     document.getElementById("homePrevMonthBtn").addEventListener("click", function(){ shiftHomeMonth(-1); });
+    document.getElementById("homeSaleEditBtn").addEventListener("click", function(){ editFolderValue("venda"); });
+    document.getElementById("homePurchaseAddBtn").addEventListener("click", addPurchase);
     document.getElementById("agendaPrevBtn").addEventListener("click", function(){ agendaStart = shiftIso(agendaStart || todayStr(), -7); renderAgenda(); });
     document.getElementById("agendaNextBtn").addEventListener("click", function(){ agendaStart = shiftIso(agendaStart || todayStr(), 7); renderAgenda(); });
     document.getElementById("agendaRangeLabel").addEventListener("click", function(){ agendaStart = null; renderAgenda(); });
@@ -4215,7 +4361,13 @@
     // Drive linked, folder chosen or changed: read the files again and write pending Excel.
     window.addEventListener("quadrodrive:change", function(){
       updateDriveBanner();
-      if (window.QuadroDrive.connected()){ loadFolderData(); scheduleExcelSync(); }
+      if (!window.QuadroDrive.connected()) return;
+      // Missing folders/models are created first, so the Excel files are found right away.
+      ensureDriveStructure().then(function(created){
+        if (created.length) alert("Preparei a tua pasta do Google Drive. Criei:\n• " + created.join("\n• "));
+        loadFolderData();
+        scheduleExcelSync();
+      });
     });
     document.getElementById("expenseAmount").addEventListener("input", function(){
       document.getElementById("expenseAmountError").hidden = true;
