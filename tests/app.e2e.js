@@ -1,7 +1,7 @@
 // The whole app in a real browser, served like GitHub Pages, with the Supabase "drive" function
 // replaced by a fake Google Drive kept in memory. Sign-in is simulated (no Supabase account).
 // Checks: no page/CSP errors, every tab opens, Drive link → folder flow, default folders and
-// models created once, purchases/sales written to the Excel files and read back.
+// templates created once, purchases/sales written to the Excel files and read back.
 // Run: node tests/app.e2e.js
 "use strict";
 const { chromium } = require("playwright");
@@ -77,47 +77,82 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     canEdit: !homeSaleEditBtn.hidden && !homePurchaseAddBtn.hidden,
   }).replace(/[\u00a0\u202f]/g, " ")));
 
-  console.log("Arranque e separadores");
+  console.log("Start-up and tabs");
   await open();
   for (const v of ["tasks", "meetings", "projects", "expenses", "clients", "home"]) {
     await page.click(`nav [data-view="${v}"]`).catch(() => page.evaluate((v) => document.querySelector(`[data-view="${v}"]`).click(), v));
   }
-  check("todos os separadores abrem sem erros", pageErrors.length === 0, pageErrors);
+  check("every tab opens without errors", pageErrors.length === 0, pageErrors);
 
-  console.log("Ligar a Google Drive");
-  check("aviso para ligar a Drive", await page.evaluate(() => !driveConnectBanner.hidden && driveConnectBtn.textContent === "Ligar Google Drive"));
-  check("sem pastas criadas antes de ligar", tree().length === 0, tree());
+  console.log("Linking Google Drive");
+  check("banner asks to link Drive", await page.evaluate(() => !driveConnectBanner.hidden && driveConnectBtn.textContent === "Ligar Google Drive"));
+  check("no folders created before linking", tree().length === 0, tree());
   state.linked = true; // the consent page said yes
   answers = ["https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp?usp=sharing"];
   await open(origin + "/index.html?drive=connected");
   await page.waitForTimeout(1500);
-  equal("pasta escolhida pelo link colado", state.folderId, "ROOTF");
-  check("o ?drive= sai do endereço", !/drive=/.test(page.url()), page.url());
-  equal("estrutura por defeito criada", tree(), ["Compras", "Compras/Compras.xlsx", "Despesas", "Despesas/Combustiveis.xlsx", "Despesas/Despesas.xlsx", "Vendas", "Vendas/Vendas.xlsx"]);
-  check("aviso com o que foi criado", dialogs.some((d) => /Preparei a tua pasta/.test(d)), dialogs);
-  check("aviso da Drive desaparece", await page.evaluate(() => driveConnectBanner.hidden));
+  equal("folder chosen from the pasted link", state.folderId, "ROOTF");
+  check("?drive= is removed from the address", !/drive=/.test(page.url()), page.url());
+  equal("default structure created", tree(), ["Compras", "Compras/Compras.xlsx", "Despesas", "Despesas/Combustiveis.xlsx", "Despesas/Despesas.xlsx", "Vendas", "Vendas/Vendas.xlsx"]);
+  check("notice lists what was created", dialogs.some((d) => /Preparei a tua pasta/.test(d)), dialogs);
+  check("Drive banner goes away", await page.evaluate(() => driveConnectBanner.hidden));
 
-  console.log("Compras e vendas no Início");
-  check("botões de registo visíveis no mês atual", (await home()).canEdit);
-  answers = ["12.345,67"]; await page.click("#homeSaleEditBtn"); await page.waitForTimeout(1200);
-  answers = ["Marca Nova", "2500"]; await page.click("#homePurchaseAddBtn"); await page.waitForTimeout(1200);
-  answers = ["99,5"]; await page.click("#homeBrandList li:first-child button"); await page.waitForTimeout(1200);
+  console.log("Purchases and sales page");
+  check("entry buttons shown for the current month", (await home()).canEdit);
+  const onPage = () => page.evaluate(() => !salesEditView.hidden && homeView.hidden);
+  await page.click("#homeSaleEditBtn");
+  check("opens the page (no pop-up)", await onPage());
+  check("the Início tab stays active", await page.evaluate(() => document.querySelector('#viewTabs [data-view="home"]').classList.contains("active")));
+  check("same month as Início", await page.evaluate(() => salesEditMonthLabel.textContent === homeMonthLabel.textContent));
+  await page.fill("#salesEditSale", "12.345,67");
+  await page.fill("#salesEditNewBrand", "Marca Nova");
+  await page.click("#salesEditAddBrandBtn");
+  await page.fill('#salesEditBrands input[data-brand="Marca Nova"]', "2500");
+  await page.fill('#salesEditBrands input[data-brand="Bass"]', "abc");
+  writes.length = 0;
+  await page.click("#salesEditSaveBtn");
+  await page.waitForTimeout(300);
+  check("invalid value: nothing saved, stays on the page", (await onPage()) && writes.length === 0);
+  check("shows the error", await page.evaluate(() => /Valor inválido: abc/.test(salesEditMessage.textContent)));
+  await page.fill('#salesEditBrands input[data-brand="Bass"]', "300,25");
+  await page.click("#salesEditSaveBtn");
+  await page.waitForFunction(() => !homeView.hidden, null, { timeout: 5000 }).catch(() => {});
+  check("after saving, back to Início", !(await onPage()));
+  equal("one upload per Excel file", writes.sort(), ["upload Compras/Compras.xlsx", "upload Vendas/Vendas.xlsx"]);
   let h = await home();
-  equal("valor de venda mostrado", h.sale, "12 345,67 €");
-  equal("compra alterada mostrada", h.rows[0], ["Marca Nova", "99,50 €"]);
+  equal("sale value shown", h.sale, "12 345,67 €");
+  equal("purchases shown", h.rows.slice(0, 2), [["Marca Nova", "2 500,00 €"], ["Bass", "300,25 €"]]);
 
-  console.log("Nova sessão: valores lidos do Excel, nada criado outra vez");
+  await page.click("#homeBrandList li:first-child button");
+  check("tapping a brand opens the page on its field", await page.evaluate(() => document.activeElement && document.activeElement.dataset.brand === "Marca Nova"));
+  await page.fill('#salesEditBrands input[data-brand="Marca Nova"]', "99,5");
+  dialogs.length = 0;
+  await page.click("#salesEditCancelBtn");
+  check("cancel with unsaved values asks first", dialogs.some((d) => /por gravar/.test(d)), dialogs);
+  equal("cancel does not save", (await home()).rows.find((r) => r[0] === "Marca Nova"), ["Marca Nova", "2 500,00 €"]);
+  await page.click("#homeBrandList li:first-child button");
+  await page.fill('#salesEditBrands input[data-brand="Marca Nova"]', "99,5");
+  await page.click("#salesEditSaveBtn");
+  await page.waitForFunction(() => !homeView.hidden, null, { timeout: 5000 }).catch(() => {});
+  h = await home();
+  equal("changed purchase shown", h.rows.find((r) => r[0] === "Marca Nova"), ["Marca Nova", "99,50 €"]);
+
+  console.log("New session: values read from Excel, nothing created again");
   writes.length = 0;
   await open();
   h = await home();
-  equal("venda lida do Excel", h.sale, "12 345,67 €");
-  equal("compra lida do Excel", h.rows[0], ["Marca Nova", "99,50 €"]);
-  equal("nenhuma pasta ou ficheiro novo", writes, []);
+  equal("sale read from Excel", h.sale, "12 345,67 €");
+  equal("purchases read from Excel", h.rows.slice(0, 2), [["Bass", "300,25 €"], ["Marca Nova", "99,50 €"]]);
+  equal("no new folder or file", writes, []);
   await page.evaluate(() => { for (let i = 0; i < 12; i++) homePrevMonthBtn.click(); });
-  check("sem botões de registo noutro ano", !(await home()).canEdit);
+  check("no entry buttons in another year", !(await home()).canEdit);
+  await page.evaluate(() => { for (let i = 0; i < 12; i++) homeNextMonthBtn.click(); homeSaleEditBtn.click(); });
+  await page.click("#salesEditPrevBtn"); // the page also moves between months…
+  for (let i = 0; i < 12; i++) await page.click("#salesEditPrevBtn"); // …into last year
+  check("other years are read-only", await page.evaluate(() => salesEditSale.disabled && salesEditSaveBtn.disabled && !salesEditReadOnly.hidden));
 
-  check("sem erros na página", pageErrors.length === 0, pageErrors);
-  check("sem bloqueios da CSP", cspErrors.length === 0, cspErrors);
+  check("no page errors", pageErrors.length === 0, pageErrors);
+  check("no CSP blocks", cspErrors.length === 0, cspErrors);
   await browser.close();
   server.close();
   done();

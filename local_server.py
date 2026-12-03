@@ -7,7 +7,7 @@ Hardening:
   - only GET/HEAD; hidden paths (.git, .claude…) and source/config files are never served;
   - security headers on every response.
 
-Run:  python servidor_local.py          (add --abrir to open the browser)
+Run:  python local_server.py          (add --open to open the browser)
 """
 import http.server
 import os
@@ -66,8 +66,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def main():
     server = http.server.ThreadingHTTPServer((HOST, PORT), Handler)
     url = "http://%s:%d" % (HOST, PORT)
-    print("App em %s  (Ctrl+C para parar)" % url)
-    if "--abrir" in sys.argv:
+    print("App at %s  (Ctrl+C to stop)" % url)
+    if "--open" in sys.argv:
         webbrowser.open(url)
     try:
         server.serve_forever()
