@@ -5,6 +5,7 @@
 // Run: node tests/app.e2e.js
 "use strict";
 const { chromium } = require("playwright");
+const { createHash } = require("crypto");
 const { check, equal, done, serve } = require("./lib");
 
 const FN = "https://koqetdjtgecjpmckzeld.supabase.co/functions/v1/drive";
@@ -28,7 +29,7 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   await page.route(/^https?:\/\/(?!127\.0\.0\.1|koqetdjtgecjpmckzeld\.supabase\.co\/functions)/, (r) => r.abort());
 
   // ---- fake "drive" function ----
-  const state = { linked: false, folderId: null };
+  const state = { linked: false, folderId: null, bind: null, confirms: 0 };
   const drive = { ROOTF: { name: "Nuvanea", mimeType: FOLDER, parent: null } };
   let n = 0;
   const writes = [];
@@ -39,7 +40,16 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     const json = (j, status) => route.fulfill({ status: status || 200, headers: cors, json: j });
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     if (op === "status") return json({ linked: state.linked, googleEmail: state.linked ? "teste@example.com" : null, folderId: state.folderId, folderName: state.folderId ? "Nuvanea" : null });
-    if (op === "connect") return json({ url: origin + "/index.html?drive=connected" }); // "Google" approves at once
+    // "Google" approves at once and sends the browser back with a pending link to confirm.
+    if (op === "connect") { state.bind = q("bind"); return json({ url: origin + "/index.html?drive=confirm#drive_link=SEALED1" }); }
+    if (op === "confirm") {
+      state.confirms++;
+      const b = JSON.parse(req.postData() || "{}");
+      const ok = b.link === "SEALED1" && !!state.bind && createHash("sha256").update(String(b.binding)).digest("base64url") === state.bind;
+      if (!ok) return json({ error: "esta ligação ao Google Drive não foi iniciada nesta conta e neste navegador" }, 403);
+      state.linked = true;
+      return json({ linked: true, googleEmail: "teste@example.com", folderId: state.folderId, folderName: null });
+    }
     if (op === "folder") { state.folderId = q("id") === "1AbCdEfGhIjKlMnOp" ? "ROOTF" : null; return state.folderId ? json({ folderId: "ROOTF", folderName: "Nuvanea" }) : json({ error: "pasta inválida" }, 400); }
     if (!state.folderId) return json({ error: "sem pasta", code: "drive_no_folder" }, 409);
     if (op === "list") return json({ files: Object.entries(drive).filter(([, f]) => f.parent === id(q("folder"))).map(([k, f]) => ({ id: k, name: f.name, mimeType: f.mimeType })).sort((a, b) => a.name.localeCompare(b.name)) });
@@ -59,6 +69,9 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
   async function open(url) {
     await page.goto(url || origin + "/index.html");
+    await signIn();
+  }
+  async function signIn() {
     await page.waitForFunction(() => window.QuadroApp && !document.getElementById("authScreen").hidden);
     // Simulated sign-in (what auth.js does after Google sign-in).
     await page.evaluate(() => {
@@ -87,12 +100,19 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   console.log("Linking Google Drive");
   check("banner asks to link Drive", await page.evaluate(() => !driveConnectBanner.hidden && driveConnectBtn.textContent === "Ligar Google Drive"));
   check("no folders created before linking", tree().length === 0, tree());
-  state.linked = true; // the consent page said yes
+  // A consent link opened in another browser (no secret from "Ligar Google Drive" here): refused.
+  dialogs.length = 0;
+  await open(origin + "/index.html?drive=confirm#drive_link=SEALED1");
+  check("pending link from another browser is refused", !state.linked && state.confirms === 0, state);
+  check("…and the user is told why", dialogs.some((d) => /não foi iniciada neste navegador/.test(d)), dialogs);
+  // The real flow: "Ligar Google Drive" → Google → back here → confirmed with this browser's secret.
   answers = ["https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp?usp=sharing"];
-  await open(origin + "/index.html?drive=connected");
+  await Promise.all([page.waitForURL(/drive=confirm/), page.click("#driveConnectBtn")]);
+  await signIn();
   await page.waitForTimeout(1500);
+  check("link confirmed by the browser that started it", state.linked && state.confirms === 1, state);
   equal("folder chosen from the pasted link", state.folderId, "ROOTF");
-  check("?drive= is removed from the address", !/drive=/.test(page.url()), page.url());
+  check("?drive= and #drive_link are removed from the address", !/drive=|drive_link/.test(page.url()), page.url());
   equal("default structure created", tree(), ["Compras", "Compras/Compras.xlsx", "Despesas", "Despesas/Combustiveis.xlsx", "Despesas/Despesas.xlsx", "Vendas", "Vendas/Vendas.xlsx"]);
   check("notice lists what was created", dialogs.some((d) => /Preparei a tua pasta/.test(d)), dialogs);
   check("Drive banner goes away", await page.evaluate(() => driveConnectBanner.hidden));

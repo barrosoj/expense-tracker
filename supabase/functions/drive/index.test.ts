@@ -140,14 +140,34 @@ function call(params: Record<string, string>, opts: { method?: string; session?:
   return handler(new Request(SUPA + "/functions/v1/drive?" + new URLSearchParams(params), { method: opts.method || "GET", headers, body: opts.body }));
 }
 
-// Plays the browser: asks for the consent URL, "approves" as googleAccount, follows the callback.
-async function connect(session: string, googleAccount: string): Promise<Response> {
-  const r = await call({ op: "connect", return: "https://nuvanea.com/" }, { method: "POST", session });
+const b64u = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const bindOf = async (secret: string) => b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret))));
+
+// Plays the browser that starts the connection (session + its own secret), and the Google
+// account that approves the consent page. Returns where Google's callback sends that browser.
+async function startConnect(session: string, googleAccount: string) {
+  const binding = "browser-secret-" + crypto.randomUUID();
+  const r = await call({ op: "connect", return: "https://nuvanea.com/", bind: await bindOf(binding) }, { method: "POST", session });
   const auth = new URL((await r.json()).url);
   assertEquals(auth.searchParams.get("redirect_uri"), SUPA + "/functions/v1/drive/callback");
   const code = "code-" + crypto.randomUUID();
   codes[code] = { account: googleAccount, challenge: auth.searchParams.get("code_challenge")! };
-  return handler(new Request(SUPA + "/functions/v1/drive/callback?" + new URLSearchParams({ code, state: auth.searchParams.get("state")! })));
+  const cb = await handler(new Request(SUPA + "/functions/v1/drive/callback?" + new URLSearchParams({ code, state: auth.searchParams.get("state")! })));
+  const location = cb.headers.get("Location") || "";
+  return { binding, location, link: (/#drive_link=(.+)$/.exec(location) || [])[1] || "" };
+}
+function confirm(session: string, link: string, binding: string) {
+  return handler(new Request(SUPA + "/functions/v1/drive?op=confirm", {
+    method: "POST",
+    headers: { Origin: "https://nuvanea.com", Authorization: "Bearer " + session, "Content-Type": "application/json" },
+    body: JSON.stringify({ link, binding }),
+  }));
+}
+// The whole normal flow: start, approve, come back and confirm in the same browser.
+async function connect(session: string, googleAccount: string): Promise<Response> {
+  const s = await startConnect(session, googleAccount);
+  assert(s.location.startsWith("https://nuvanea.com/?drive=confirm#drive_link="), s.location);
+  return confirm(session, s.link, s.binding);
 }
 
 const zip = () => new Uint8Array([0x50, 0x4b, 3, 4]);
@@ -165,9 +185,12 @@ Deno.test("before connecting: status says not linked, file ops ask to connect", 
 });
 
 Deno.test("Ana connects her Google account; the token is stored encrypted", async () => {
-  const r = await connect("ana-session", "ana@gmail.com");
-  assertEquals(r.status, 302);
-  assertEquals(r.headers.get("Location"), "https://nuvanea.com/?drive=connected");
+  const s = await startConnect("ana-session", "ana@gmail.com");
+  assert(!s.location.includes("rt-"), "the Google token must not travel in clear");
+  assertEquals(table[sessions["ana-session"].id], undefined, "nothing is stored before the app confirms");
+  const r = await confirm("ana-session", s.link, s.binding);
+  assertEquals(r.status, 200);
+  assertEquals((await r.json()).linked, true);
   const row = table[sessions["ana-session"].id];
   assert(row && !row.refresh_token.startsWith("rt-"), "refresh token must not be stored in clear");
   assertEquals((await (await call({ op: "status" })).json()).googleEmail, "ana@gmail.com");
@@ -197,7 +220,7 @@ Deno.test("Ana works inside her folder only", async () => {
 });
 
 Deno.test("Rui has his own Drive and can never reach Ana's", async () => {
-  assertEquals((await connect("rui-session", "rui@gmail.com")).headers.get("Location"), "https://nuvanea.com/?drive=connected");
+  assertEquals((await connect("rui-session", "rui@gmail.com")).status, 200);
   assertEquals((await call({ op: "folder", id: "RUIAPPFOLDER1" }, { method: "PUT", session: "rui-session" })).status, 200);
   const list = await (await call({ op: "list", folder: "root" }, { session: "rui-session" })).json();
   assertEquals(list.files.map((f: { name: string }) => f.name), ["Compras.xlsx"]);
@@ -236,7 +259,7 @@ Deno.test("disconnect revokes and forgets the token", async () => {
 });
 
 Deno.test("return URL and CORS stay inside the app", async () => {
-  const r = await call({ op: "connect", return: "https://evil.example/steal" }, { method: "POST" });
+  const r = await call({ op: "connect", return: "https://evil.example/steal", bind: await bindOf("x") }, { method: "POST" });
   const state = new URL((await r.json()).url).searchParams.get("state")!;
   const payload = JSON.parse(atob(state.split(".")[0].replace(/-/g, "+").replace(/_/g, "/")));
   assertEquals(payload.r, "https://nuvanea.com/");
@@ -244,6 +267,36 @@ Deno.test("return URL and CORS stay inside the app", async () => {
   assertEquals(c.headers.get("Access-Control-Allow-Origin"), null);
   const ok = await call({ op: "status" }, { origin: "https://nuvanea.com" });
   assertEquals(ok.headers.get("Access-Control-Allow-Origin"), "https://nuvanea.com");
+});
+
+Deno.test("connect needs the browser binding", async () => {
+  assertEquals((await call({ op: "connect", return: "https://nuvanea.com/" }, { method: "POST" })).status, 400);
+  assertEquals((await call({ op: "connect", return: "https://nuvanea.com/", bind: "short" }, { method: "POST" })).status, 400);
+});
+
+Deno.test("a consent link sent to someone else is useless", async () => {
+  // Ana starts a connection and sends the Google consent link to Rui, who approves it with his
+  // own Google account. Google's callback sends RUI's browser back with the pending link.
+  revoked = [];
+  const s = await startConnect("ana-session", "rui@gmail.com");
+  // Rui's app (his session, his own browser secret) cannot confirm it…
+  const r = await confirm("rui-session", s.link, "rui-browser-secret");
+  assertEquals(r.status, 403);
+  // …and his Google grant is revoked straight away. Nobody got linked to Rui's Drive.
+  assertEquals(revoked.length, 1);
+  assert(revoked[0].startsWith("rt-rui@gmail.com"));
+  assertEquals(table[sessions["ana-session"].id], undefined);
+  assertEquals(table[sessions["rui-session"].id], undefined);
+});
+
+Deno.test("confirm needs the same user, the same browser secret and an intact link", async () => {
+  const s = await startConnect("ana-session", "ana@gmail.com");
+  assertEquals((await confirm("ana-session", s.link, "another-browser")).status, 403);
+  const t = await startConnect("ana-session", "ana@gmail.com");
+  const tampered = t.link.slice(0, -4) + (t.link.endsWith("AAAA") ? "BBBB" : "AAAA");
+  assertEquals((await confirm("ana-session", tampered, t.binding)).status, 400);
+  assertEquals((await confirm("ana-session", "", t.binding)).status, 400);
+  assertEquals((await confirm("ana-session", t.link, t.binding)).status, 200);
 });
 
 Deno.test("Google token is refreshed once per user and reused", () => {
