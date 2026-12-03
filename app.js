@@ -1,6 +1,24 @@
 (function(){
   "use strict";
 
+  // Version of the app files. index.html has the same value in <meta name="nuvanea-version"> and
+  // sw.js in CACHE_VERSION (tests/run.sh checks that the three match). If they differ, the
+  // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
+  // update) with this newer app.js, and buttons the code expects are missing: reload once to get
+  // matching files instead of running half-broken.
+  var APP_VERSION = "v65";
+  var VERSION_MISMATCH = (function(){
+    var meta = document.querySelector('meta[name="nuvanea-version"]');
+    if (meta && meta.getAttribute("content") === APP_VERSION) return false;
+    var key = "qt_version_reloaded", tried = null;
+    try { tried = sessionStorage.getItem(key); } catch(e){}
+    if (tried !== APP_VERSION){
+      try { sessionStorage.setItem(key, APP_VERSION); } catch(e){}
+      location.reload();
+    }
+    return true;
+  })();
+
   // Local data key. Without login: the legacy key. With login: one key per user
   // ("<legacy>:<userId>") so two users on the same device never see each other's data.
   var LEGACY_STORAGE_KEY = "quadroTarefasOffline_v1";
@@ -38,7 +56,7 @@
 
   var DEFAULT_BRANDS = ["Kennametal","Bass","Arno","GAIt"];
 
-  var currentView = "home"; // "home" | "tasks" | "meetings" | "projects" | "expenses"
+  var currentView = "home"; // "home" | "tasks" | "meetings" | "projects" | "expenses" | "clients" | "salesEdit"
 
   // Sales/purchase values imported from a file: { "AAAA-MM": { "Marca": { venda:n, compra:n } } }.
   // Kept on this device only (not synced), under a per-user key.
@@ -594,7 +612,7 @@
 
   // ---------- default folders and files in the user's Drive folder ----------
   // When the Drive folder is connected, the app makes sure it has the sub-folders Compras, Vendas
-  // and Despesas, each with its Excel (copied from the blank models in /modelos). Only what is
+  // and Despesas, each with its Excel (copied from the blank templates in /templates). Only what is
   // missing is created: existing folders and files are never changed.
   var DRIVE_LAYOUT = [
     { names:DATA_FOLDERS.compra, files:["Compras.xlsx"], anySheet:true },
@@ -604,7 +622,7 @@
   var driveSetup = {}; // Drive folder id → promise (once per session)
 
   function modelFile(name){
-    return fetch("modelos/" + encodeURIComponent(name), { cache:"no-cache" }).then(function(r){
+    return fetch("templates/" + encodeURIComponent(name), { cache:"no-cache" }).then(function(r){
       if (!r.ok) throw new Error("modelo " + name + " indisponível");
       return r.arrayBuffer();
     });
@@ -644,12 +662,18 @@
     return driveSetup[key];
   }
 
-  // ---------- entering purchases and sales (written to the Excel files in the Drive) ----------
+  // ---------- "Compras e vendas" page (values written to the Excel files in the Drive) ----------
+  // A page (not pop-ups) with the month's sale value and one field per brand. "Gravar" writes
+  // every changed value at once: one download + one upload per Excel file.
   var folderWrite = Promise.resolve(); // one write at a time
+  var salesEditMonth = null;
+  var salesEditBrands = []; // brands shown on the page (known brands + ones added here)
 
-  function amountForPrompt(n){ return n === null || n === undefined ? "" : String(Math.round(n * 100) / 100).replace(".", ","); }
+  function amountForInput(n){ return n === null || n === undefined ? "" : String(Math.round(n * 100) / 100).replace(".", ","); }
+  function editableMonth(ym){ return driveReady() && ym.slice(0, 4) === todayStr().slice(0, 4); }
 
-  function writeFolderValue(kind, o){
+  // Applies [{ kind, label, month, value }] to the kind's Excel file and uploads it once.
+  function writeFolderValues(kind, list){
     var D = window.QuadroDrive;
     return findFolderFile(kind).then(function(file){
       if (!file){
@@ -663,62 +687,163 @@
         throw new Error("o ficheiro " + file.name + " não é um Excel (.xlsx). Converte-o para .xlsx ou altera-o na Drive");
       return D.download(file).then(function(buf){ return { folderId:file.folderId, name:file.name, bytes:buf }; });
     }).then(function(f){
-      return window.QuadroExcel.setMonthValue(f.bytes, o).then(function(bytes){ return D.upload(f.folderId, f.name, bytes); });
+      return list.reduce(function(p, o){
+        return p.then(function(bytes){
+          return window.QuadroExcel.setMonthValue(bytes, o).then(function(out){
+            return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+          });
+        });
+      }, Promise.resolve(f.bytes)).then(function(bytes){ return D.upload(f.folderId, f.name, bytes); });
     });
   }
 
-  function editFolderValue(kind, brand){
+  function openSalesEdit(focusBrand){
     if (!driveReady()){ if (window.QuadroDrive) window.QuadroDrive.connect(); return; }
-    var year = todayStr().slice(0, 4);
-    if (homeMonth.slice(0, 4) !== year){
-      alert("Só dá para registar valores de " + year + ": o Excel tem uma coluna por cada mês do ano atual.");
-      return;
-    }
-    var current;
-    if (kind === "venda") current = mySales[homeMonth];
-    else {
-      var md = salesData[homeMonth] || {}, entry = md[findBrandKey(md, brand)];
-      current = entry ? entry.compra : null;
-    }
-    var title = kind === "venda"
-      ? "Valor de venda de " + monthLabel(homeMonth)
-      : "Compras de " + brand + " em " + monthLabel(homeMonth);
-    var text = window.prompt(title + " (em €; deixa vazio para apagar):", amountForPrompt(current));
-    if (text === null) return;
-    var value = text.trim() === "" ? null : parseFileAmount(text);
-    if (text.trim() !== "" && (value === null || value < 0)){ alert("Valor inválido: " + text); return; }
-    var month = parseInt(homeMonth.slice(5), 10), ym = homeMonth;
-    setHomeEditBusy(true);
-    folderWrite = folderWrite.then(function(){
-      return writeFolderValue(kind, { kind:kind, label:brand, month:month, value:value });
-    }).then(function(){
-      if (kind === "venda") mySales[ym] = value;
-      else {
-        salesData[ym] = salesData[ym] || {};
-        salesData[ym][findBrandKey(salesData[ym], brand) || brand] = { compra:value };
-      }
-      setHomeImportStatus(kind, "", false);
-    }).catch(function(e){
-      if (e && e.notConnected){ updateDriveBanner(); return; }
-      alert("Não foi possível gravar no Excel de " + KIND_LABEL[kind] + ": " + (e && e.message ? e.message : e) + ".");
-    }).then(function(){
-      setHomeEditBusy(false);
-      if (currentView === "home") renderHome();
-    });
+    salesEditMonth = homeMonth || todayStr().slice(0, 7);
+    salesEditBrands = [];
+    switchView("salesEdit");
+    var target = focusBrand
+      ? document.querySelector('#salesEditBrands input[data-brand="' + CSS.escape(focusBrand) + '"]')
+      : document.getElementById("salesEditSale");
+    if (target && !target.disabled) target.focus();
+    window.scrollTo(0, 0);
   }
 
-  function addPurchase(){
+  function salesEditRow(brand, value, readOnly){
+    var row = el("div", "sales-edit-row");
+    var id = "salesEditBrand" + Math.random().toString(36).slice(2, 8);
+    var label = el("label", "sales-edit-brand");
+    label.htmlFor = id;
+    label.textContent = brand;
+    var input = el("input", "sales-edit-input mono");
+    input.type = "text"; input.id = id; input.inputMode = "decimal"; input.placeholder = "0,00";
+    input.autocomplete = "off";
+    input.dataset.brand = brand;
+    input.dataset.orig = amountForInput(value);
+    input.value = input.dataset.orig;
+    input.disabled = readOnly;
+    row.appendChild(label);
+    row.appendChild(input);
+    return row;
+  }
+
+  function renderSalesEdit(){
+    var ym = salesEditMonth;
+    var readOnly = !editableMonth(ym);
+    document.getElementById("salesEditMonthLabel").textContent = monthLabel(ym);
+    var ro = document.getElementById("salesEditReadOnly");
+    ro.hidden = !readOnly;
+    ro.textContent = driveReady()
+      ? "Só dá para alterar os meses de " + todayStr().slice(0, 4) + ": o Excel tem uma coluna por cada mês do ano atual."
+      : "Liga a tua Google Drive para registar compras e vendas.";
+    var sale = document.getElementById("salesEditSale");
+    sale.dataset.orig = amountForInput(mySales[ym]);
+    sale.value = sale.dataset.orig;
+    sale.disabled = readOnly;
+    var monthData = salesData[ym] || {};
     var brands = brandList();
-    var name = window.prompt("Marca da compra (" + brands.join(", ") + ", ou uma marca nova):", "");
-    if (name === null || !name.trim()) return;
-    name = name.trim();
-    var same = brands.filter(function(b){ return b.toLowerCase() === name.toLowerCase(); })[0];
-    editFolderValue("compra", same || name);
+    salesEditBrands.forEach(function(b){
+      if (!brands.some(function(x){ return x.toLowerCase() === b.toLowerCase(); })) brands.push(b);
+    });
+    var list = document.getElementById("salesEditBrands");
+    list.innerHTML = "";
+    brands.forEach(function(b){
+      var entry = monthData[findBrandKey(monthData, b)];
+      list.appendChild(salesEditRow(b, entry ? entry.compra : null, readOnly));
+    });
+    document.getElementById("salesEditAdd").hidden = readOnly;
+    document.getElementById("salesEditSaveBtn").disabled = readOnly;
+    setSalesEditMessage("", false);
   }
 
-  function setHomeEditBusy(busy){
-    ["homeSaleEditBtn", "homePurchaseAddBtn"].forEach(function(id){ document.getElementById(id).disabled = busy; });
-    Array.prototype.forEach.call(document.querySelectorAll("#homeBrandList button"), function(b){ b.disabled = busy; });
+  function setSalesEditMessage(text, isError){
+    var m = document.getElementById("salesEditMessage");
+    m.hidden = !text;
+    m.textContent = text || "";
+    m.classList.toggle("field-error", !!isError);
+    m.classList.toggle("hint", !isError);
+  }
+
+  function salesEditInputs(){
+    return [document.getElementById("salesEditSale")]
+      .concat(Array.prototype.slice.call(document.querySelectorAll("#salesEditBrands input")));
+  }
+  function salesEditDirty(){
+    return salesEditInputs().some(function(i){ return !i.disabled && i.value.trim() !== i.dataset.orig; });
+  }
+  function leaveSalesEdit(then){
+    if (salesEditDirty() && !window.confirm("Há valores por gravar. Sair sem gravar?")) return false;
+    salesEditInputs().forEach(function(i){ i.value = i.dataset.orig; }); // discarded: don't ask again
+    then();
+    return true;
+  }
+
+  function addSalesEditBrand(){
+    var input = document.getElementById("salesEditNewBrand");
+    var name = input.value.trim().replace(/\s+/g, " ");
+    if (!name) { input.focus(); return; }
+    var existing = document.querySelector('#salesEditBrands input[data-brand="' + CSS.escape(name) + '"]') ||
+      Array.prototype.filter.call(document.querySelectorAll("#salesEditBrands input"), function(i){
+        return i.dataset.brand.toLowerCase() === name.toLowerCase();
+      })[0];
+    input.value = "";
+    if (existing){ existing.focus(); return; }
+    salesEditBrands.push(name);
+    var row = salesEditRow(name, null, false);
+    row.classList.add("is-new");
+    document.getElementById("salesEditBrands").appendChild(row);
+    row.querySelector("input").focus();
+  }
+
+  function saveSalesEdit(){
+    var ym = salesEditMonth, month = parseInt(ym.slice(5), 10);
+    var changes = { venda:[], compra:[] }, bad = null;
+    salesEditInputs().forEach(function(i){
+      i.classList.remove("is-invalid");
+      var text = i.value.trim();
+      if (i.disabled || text === i.dataset.orig) return;
+      var value = text === "" ? null : parseFileAmount(text);
+      if (text !== "" && (value === null || value < 0)){ i.classList.add("is-invalid"); bad = bad || i; return; }
+      if (i.id === "salesEditSale") changes.venda.push({ kind:"venda", month:month, value:value });
+      else changes.compra.push({ kind:"compra", label:i.dataset.brand, month:month, value:value });
+    });
+    if (bad){ setSalesEditMessage("Valor inválido: " + bad.value + ". Usa só números, por exemplo 1.234,56.", true); bad.focus(); return; }
+    var kinds = ["venda", "compra"].filter(function(k){ return changes[k].length; });
+    if (!kinds.length){ switchView("home"); return; }
+    var btn = document.getElementById("salesEditSaveBtn");
+    btn.disabled = true;
+    setSalesEditMessage("A gravar no Excel…", false);
+    var failed = [];
+    folderWrite = folderWrite.then(function(){
+      return kinds.reduce(function(p, k){
+        return p.then(function(){ return writeFolderValues(k, changes[k]); }).then(function(){
+          changes[k].forEach(function(o){
+            if (k === "venda") mySales[ym] = o.value;
+            else {
+              salesData[ym] = salesData[ym] || {};
+              salesData[ym][findBrandKey(salesData[ym], o.label) || o.label] = { compra:o.value };
+            }
+          });
+          setHomeImportStatus(k, "", false);
+          // Saved: these fields are no longer "unsaved".
+          salesEditInputs().forEach(function(i){
+            if ((k === "venda") === (i.id === "salesEditSale")) i.dataset.orig = i.value.trim();
+          });
+        }, function(e){
+          if (e && e.notConnected) updateDriveBanner();
+          failed.push("Excel de " + KIND_LABEL[k] + ": " + (e && e.message ? e.message : e));
+        });
+      }, Promise.resolve());
+    }).then(function(){
+      btn.disabled = false;
+      if (currentView !== "salesEdit") return;
+      if (failed.length){
+        // What was saved is now the starting point; the rest stays on the page to try again.
+        setSalesEditMessage("Não foi possível gravar — " + failed.join("; ") + ".", true);
+        return;
+      }
+      switchView("home");
+    });
   }
 
   function shiftHomeMonth(delta){
@@ -746,7 +871,7 @@
       ? "As minhas vendas em " + monthLabel(homeMonth)
       : (driveReady() ? "Sem valor de venda para este mês" : DRIVE_HINT);
     // Values can be entered for the months of the current year (the Excel has one column per month).
-    var editable = driveReady() && homeMonth.slice(0, 4) === todayStr().slice(0, 4);
+    var editable = editableMonth(homeMonth);
     var saleEdit = document.getElementById("homeSaleEditBtn");
     saleEdit.hidden = !editable;
     saleEdit.textContent = hasSale ? "Alterar valor de venda" : "+ Registar valor de venda";
@@ -793,7 +918,7 @@
       if (editable){
         value.type = "button";
         value.title = "Alterar as compras de " + r.brand + " em " + monthLabel(homeMonth);
-        value.addEventListener("click", function(){ editFolderValue("compra", r.brand); });
+        value.addEventListener("click", function(){ openSalesEdit(r.brand); });
       }
       li.appendChild(name);
       li.appendChild(bar);
@@ -805,17 +930,19 @@
   function render(){
     var isHome = currentView === "home";
     var isClients = currentView === "clients";
-    document.getElementById("filters").hidden = isHome || isClients;
+    var isSalesEdit = currentView === "salesEdit";
+    document.getElementById("filters").hidden = isHome || isClients || isSalesEdit;
     document.getElementById("homeView").hidden = !isHome;
     document.getElementById("clientsView").hidden = !isClients;
-    document.getElementById("newItemBtn").hidden = isHome;
-    if (isHome || isClients){
+    document.getElementById("salesEditView").hidden = !isSalesEdit;
+    document.getElementById("newItemBtn").hidden = isHome || isSalesEdit;
+    if (isHome || isClients || isSalesEdit){
       document.getElementById("taskQuickAdd").hidden = true;
       document.getElementById("board").hidden = true;
       document.getElementById("meetingsView").hidden = true;
       document.getElementById("projectsView").hidden = true;
       document.getElementById("expensesView").hidden = true;
-      if (isHome) renderHome(); else renderClientsList();
+      if (isHome) renderHome(); else if (isSalesEdit) renderSalesEdit(); else renderClientsList();
       return;
     }
     renderFilters();
@@ -4123,10 +4250,14 @@
 
   // ---------- view switching ----------
   function switchView(view){
+    // Leaving the "Compras e vendas" page through the tabs: ask before losing typed values.
+    if (currentView === "salesEdit" && view !== "salesEdit" && salesEditDirty() &&
+        !window.confirm("Há valores por gravar. Sair sem gravar?")) return;
     currentView = view;
+    var tab = view === "salesEdit" ? "home" : view; // the page belongs to Início
     Array.prototype.forEach.call(document.querySelectorAll("#viewTabs button"), function(btn){
-      btn.classList.toggle("active", btn.dataset.view === view);
-      if (btn.dataset.view === view) btn.setAttribute("aria-current", "page");
+      btn.classList.toggle("active", btn.dataset.view === tab);
+      if (btn.dataset.view === tab) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     });
     var labels = { tasks:"+ Nova tarefa", meetings:"+ Nova reunião", projects:"+ Novo projeto", expenses:"+ Nova despesa", clients:"+ Novo cliente" };
@@ -4242,8 +4373,26 @@
       if (e.key === "Enter"){ e.preventDefault(); addPointDraft(); }
     });
     document.getElementById("homePrevMonthBtn").addEventListener("click", function(){ shiftHomeMonth(-1); });
-    document.getElementById("homeSaleEditBtn").addEventListener("click", function(){ editFolderValue("venda"); });
-    document.getElementById("homePurchaseAddBtn").addEventListener("click", addPurchase);
+    document.getElementById("homeSaleEditBtn").addEventListener("click", function(){ openSalesEdit(); });
+    document.getElementById("homePurchaseAddBtn").addEventListener("click", function(){ openSalesEdit(); });
+    document.getElementById("salesEditBackBtn").addEventListener("click", function(){ leaveSalesEdit(function(){ switchView("home"); }); });
+    document.getElementById("salesEditCancelBtn").addEventListener("click", function(){ leaveSalesEdit(function(){ switchView("home"); }); });
+    document.getElementById("salesEditSaveBtn").addEventListener("click", saveSalesEdit);
+    document.getElementById("salesEditAddBrandBtn").addEventListener("click", addSalesEditBrand);
+    document.getElementById("salesEditNewBrand").addEventListener("keydown", function(e){
+      if (e.key === "Enter"){ e.preventDefault(); addSalesEditBrand(); }
+    });
+    ["salesEditPrevBtn", "salesEditNextBtn"].forEach(function(id, i){
+      document.getElementById(id).addEventListener("click", function(){
+        leaveSalesEdit(function(){
+          var p = salesEditMonth.split("-");
+          var d = new Date(+p[0], +p[1] - 1 + (i ? 1 : -1), 1);
+          salesEditMonth = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+          homeMonth = salesEditMonth; // back on Início, the same month is shown
+          renderSalesEdit();
+        });
+      });
+    });
     document.getElementById("agendaPrevBtn").addEventListener("click", function(){ agendaStart = shiftIso(agendaStart || todayStr(), -7); renderAgenda(); });
     document.getElementById("agendaNextBtn").addEventListener("click", function(){ agendaStart = shiftIso(agendaStart || todayStr(), 7); renderAgenda(); });
     document.getElementById("agendaRangeLabel").addEventListener("click", function(){ agendaStart = null; renderAgenda(); });
@@ -4452,7 +4601,20 @@
     });
   }
 
+  // Still mixed after the automatic reload (no network): say so instead of a cryptic error.
+  function showUpdateIncomplete(){
+    var banner = document.getElementById("fatalErrorBanner");
+    if (!banner) return;
+    banner.hidden = false;
+    var span = banner.querySelector("span");
+    if (span) span.textContent = "A aplicação está a meio de uma atualização. Quando tiveres boa ligação à internet, recarrega a página (ou fecha e volta a abrir a app).";
+    var btn = document.getElementById("dismissFatalError");
+    if (btn && !btn._wired){ btn._wired = true; btn.addEventListener("click", function(){ banner.hidden = true; }); }
+  }
+
   function showFatalError(where, err){
+    // With mismatched files, errors are expected: the useful message is the update one.
+    if (VERSION_MISMATCH){ showUpdateIncomplete(); return; }
     try {
       var banner = document.getElementById("fatalErrorBanner");
       if (!banner) return;
@@ -4465,6 +4627,7 @@
   }
 
   function main(){
+    if (VERSION_MISMATCH) showUpdateIncomplete();
     try { loadStore(); }
     catch(e){ console.error("loadStore falhou", e); showFatalError("carregar dados", e); }
     forgetStoredSalesCopy();

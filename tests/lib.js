@@ -13,10 +13,10 @@ function check(name, ok, detail) {
 }
 function equal(name, actual, expected) {
   const a = JSON.stringify(actual), e = JSON.stringify(expected);
-  check(name, a === e, a === e ? undefined : { esperado: expected, obtido: actual });
+  check(name, a === e, a === e ? undefined : { expected, actual });
 }
 function done() {
-  console.log(`\n${passes} ok, ${failures} falhado(s)`);
+  console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
 }
 

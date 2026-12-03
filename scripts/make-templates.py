@@ -1,11 +1,12 @@
-"""Gera os Excel modelo (em branco) que a app copia para a Google Drive de cada utilizador
-quando a pasta é ligada pela primeira vez. Uso: python3 scripts/make-modelos.py modelos"""
+"""Generates the blank Excel templates the app copies into each user's Google Drive folder
+when it is linked (only the files that are missing). Usage: python3 scripts/make-templates.py templates
+The file, sheet and column names stay in Portuguese: they are what the user sees in Excel."""
 import sys, datetime
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
-out = sys.argv[1] if len(sys.argv) > 1 else "modelos"
+out = sys.argv[1] if len(sys.argv) > 1 else "templates"
 thin = Side(style="thin", color="BFBFBF"); box = Border(left=thin, right=thin, top=thin, bottom=thin)
 head = PatternFill("solid", fgColor="4F46E5"); wk = PatternFill("solid", fgColor="EEF2FF")
 white = Font(bold=True, color="FFFFFF"); bold = Font(bold=True)
@@ -15,18 +16,18 @@ MES = [f"Mes{m:02d}" for m in range(1, 13)]
 def header(ws):
     for c in ws[1]: c.font = white; c.fill = head; c.alignment = Alignment(horizontal="center")
 
-# Compras.xlsx: uma linha por marca (a app acrescenta as marcas, com o Total da linha).
+# Compras.xlsx: one row per brand (the app adds brand rows, with the row Total formula).
 wb = Workbook(); ws = wb.active; ws.title = "Compras"
 ws.append(["Descricao"] + MES + ["Total"])
 header(ws)
-for r in range(2, 102):  # linhas já formatadas para as marcas
+for r in range(2, 102):  # rows pre-formatted (EUR) for the brands
     for c in range(2, 15): ws.cell(r, c).number_format = EUR
 ws.column_dimensions["A"].width = 22
 for c in range(2, 15): ws.column_dimensions[get_column_letter(c)].width = 12
 ws.freeze_panes = "B2"
 wb.save(f"{out}/Compras.xlsx")
 
-# Vendas.xlsx: a app lê e escreve a linha Total (um valor por mês).
+# Vendas.xlsx: the app reads and writes the Total row (one value per month).
 wb = Workbook(); ws = wb.active; ws.title = "Vendas"
 ws.append(["Vendas"] + MES)
 header(ws)
@@ -37,7 +38,7 @@ ws.column_dimensions["A"].width = 16
 for c in range(2, 14): ws.column_dimensions[get_column_letter(c)].width = 12
 wb.save(f"{out}/Vendas.xlsx")
 
-# Despesas.xlsx: 12 folhas (Janeiro…Dezembro), dias nas linhas 5–35. O ano (O2) é escrito pela app.
+# Despesas.xlsx: 12 sheets (Janeiro…Dezembro), days in rows 5–35. The year (O2) is written by the app.
 MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"]
 HEAD = {"A":"Semana","B":"Dia","C":"Dia sem.","D":"Viatura","E":"Material escritório","F":"Combustível","G":"Almoços",
         "H":"Jantares","I":"Refeições gerais","J":"Estadias","K":"Observações","L":"Parques","M":"Portagens","N":"Outros","O":"Total"}
@@ -63,7 +64,7 @@ for mi, name in enumerate(MONTHS):
     ws.freeze_panes = "D5"
 wb.save(f"{out}/Despesas.xlsx")
 
-# Combustiveis.xlsx: cabeçalho + linha de exemplo ("Ex.:" é mantida pela app).
+# Combustiveis.xlsx: header + example row (rows starting with "Ex.:" are kept by the app).
 wb = Workbook(); ws = wb.active; ws.title = "Combustíveis"
 ws.append(["Nº Cartão", "Data", "Hora", "Posto", "Zona", "Nome", "Kms", "Preço", "Produto", "Quantidade (L)"])
 header(ws)
