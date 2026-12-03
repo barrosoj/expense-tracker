@@ -71,6 +71,7 @@ Every behaviour change comes with at least one new or updated test that would fa
 | `excel-writer.js`, `xlsx-reader.js`, `templates/` | `tests/excel.test.js` | `check`/`equal` on the rows read back; sample files (fictitious) in `tests/fixtures/` |
 | screens, app flows, `drive.js`, `app.js`, `index.html` | `tests/app.e2e.js` | Playwright on the locally served app, with the in-memory fake Drive; `answers` feeds `prompt()` dialogs |
 | loading/updating the app (service worker, versions) | `tests/version.e2e.js` | serve different `index.html` versions with `page.route` |
+| security in the page (`frame-guard.js`, CSP) | `tests/frame.e2e.js` (or a new `tests/*.e2e.js`) | load the app the way an attacker would (framed, other origin) |
 | `supabase/functions/drive/index.ts` | `supabase/functions/drive/index.test.ts` | `Deno.test` with the Supabase/Google fakes already there |
 | something that cannot be automated (e.g. Google's consent screen) | PR description | clear manual test steps |
 
@@ -95,7 +96,8 @@ It runs, in order:
 4. `tests/excel.test.js`: templates open; writing purchases/sales/expenses/fuel;
 5. `tests/app.e2e.js`: start-up without errors or CSP blocks, every tab, linking Drive and choosing the folder, default structure created once, the purchases and sales page saving and reading back;
 6. `tests/version.e2e.js`: an old `index.html` with a new `app.js` reloads once and, if still old, shows a notice instead of errors;
-7. a warning if code changed but the README did not.
+7. `tests/frame.e2e.js`: the app hides itself (or takes over the window) inside another site's frame;
+8. a warning if code changed but the README did not.
 
 It must end with `ALL OK`. A documentation warning must be fixed or justified in the PR description.
 

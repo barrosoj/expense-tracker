@@ -6,6 +6,7 @@ var CACHE_NAME = "quadro-tarefas-" + CACHE_VERSION;
 var APP_SHELL = [
   "./",
   "./index.html",
+  "./frame-guard.js",
   "./styles.css",
   "./config.js",
   "./vendor/supabase.js",
