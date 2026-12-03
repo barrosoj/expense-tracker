@@ -20,3 +20,4 @@ __pycache__/
 
 # Excel modelo (em branco) que a app copia para a Drive
 !modelos/*.xlsx
+!tests/fixtures/*.xlsx

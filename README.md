@@ -11,6 +11,8 @@ Uma aplicação simples para acompanhar despesas e organizar tarefas, reuniões 
 - **Plano de visitas:** no Início, escolhe os clientes a visitar em cada dia (na lista ou no mapa), otimiza a ordem pela estrada a partir da tua localização (vês os km e o tempo de condução entre visitas), abre a rota no Google Maps ou segue visita a visita no Waze ("Próxima visita no Waze" ou ➤ em cada cliente), e marca cada visita como feita. Cada visita fica nas Reuniões, onde escreves as notas. As distâncias pela estrada vêm do serviço de rotas do OpenStreetMap (OSRM), ao qual só são enviadas as coordenadas das visitas; sem ligação, a app usa distâncias em linha reta.
 - **Agenda no Início:** os próximos 7 dias numa só lista — reuniões (com hora), visitas do plano, prazos de tarefas e etapas de projetos — com os prazos em atraso no topo, navegação por semana e "+" em cada dia para marcar uma reunião.
 - **Resumo antes da visita:** em cada visita do plano (botão ☰), ou sozinho quando chegas a menos de ~300 m do cliente com a app aberta, mostra o último contacto, as notas das últimas visitas e reuniões e os temas em aberto: ações de reuniões por fazer, tarefas (atrasadas primeiro) e projetos ativos com a próxima etapa.
+- **Compras e vendas:** no Início vês, mês a mês, o valor de venda e as compras por marca, lidos dos Excel da tua Google Drive. Podes registar ou alterar os valores dos meses do ano atual ("+ Registar valor de venda", "+ Adicionar compra" ou tocando no valor de uma marca) e a app grava-os nesses Excel.
+- **Despesas no Excel:** as despesas são gravadas automaticamente no mapa `Despesas AAAA.xlsx` e os abastecimentos com cartão de frota em `Combustiveis AAAA-MM.xlsx`, na pasta Despesas da tua Google Drive.
 - **Tarefas:** organiza tarefas por estado, prioridade, cliente e prazo.
 - **Reuniões:** guarda preparação, notas, resumo e ações a acompanhar.
 - **Projetos:** acompanha estado, descrição e documentos anexados.
@@ -53,3 +55,13 @@ Configuração do servidor (uma vez, para todos os utilizadores):
 6. **Limpeza:** no cliente OAuth antigo, remove `https://nuvanea.com/drive-auth.html` (a página já não existe).
 
 Testes da função: `deno test --allow-env supabase/functions/drive/index.test.ts`.
+
+## Testes
+
+Antes de cada pull request corre as verificações padrão (sintaxe, service worker, função `drive`, leitura/escrita de Excel e a app no navegador com uma Google Drive simulada):
+
+```bash
+bash tests/run.sh origin/main
+```
+
+Precisa de Node 18+ com Playwright (`npm install --no-save playwright && npx playwright install chromium`) e de [Deno](https://deno.com) 2. Tem de terminar em `TUDO OK`. As regras para abrir um PR (documentação e testes obrigatórios) estão na skill `.claude/skills/abrir-pr/SKILL.md`, que o Claude Code segue automaticamente.
