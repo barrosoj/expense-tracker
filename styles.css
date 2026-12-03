@@ -1019,3 +1019,14 @@ span.brief-item-text{ cursor:default; }
 .brief-item.is-meeting .brief-item-extra{ font-size:13.5px; color:var(--text); }
 .visits-arrival-btn{ align-self:flex-start; border:none; background:none; padding:0; font:inherit; font-size:12.5px; color:var(--accent); cursor:pointer; text-decoration:underline; }
 .visits-arrival-hint{ margin:0; color:var(--success); }
+
+/* ---------- km report ---------- */
+.km-start{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:13.5px;
+  background:var(--surface-2); border-radius:var(--radius-m); padding:8px 12px; }
+.km-table-wrap{ overflow-x:auto; }
+.km-table{ width:100%; border-collapse:collapse; font-size:13.5px; }
+.km-table th, .km-table td{ text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+.km-table thead th{ font-size:12.5px; color:var(--text-muted); font-weight:600; }
+.km-table tfoot th{ border-bottom:0; font-weight:700; }
+.km-table .num{ text-align:right; white-space:nowrap; }
+.km-empty{ color:var(--text-muted); }

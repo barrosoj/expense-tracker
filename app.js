@@ -6,7 +6,7 @@
   // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
   // update) with this newer app.js, and buttons the code expects are missing: reload once to get
   // matching files instead of running half-broken.
-  var APP_VERSION = "v65";
+  var APP_VERSION = "v66";
   var VERSION_MISMATCH = (function(){
     var meta = document.querySelector('meta[name="nuvanea-version"]');
     if (meta && meta.getAttribute("content") === APP_VERSION) return false;
@@ -3413,7 +3413,8 @@
   }
 
   // Road distances and times come from OSRM (OpenStreetMap routing, router.project-osrm.org).
-  // Only the visits' coordinates are sent — never client names. Offline or on error the plan
+  // Only coordinates are sent (visits, and your position or the km report's starting point when
+  // used) — never client names. Offline or on error the plan
   // falls back to straight-line distances and says so.
   var OSRM = "https://router.project-osrm.org/";
   var roadCache = {};
@@ -4248,6 +4249,116 @@
     reader.readAsText(file);
   }
 
+  // ---------- km report (relatório de km) ----------
+  // For the month shown in Despesas: each day with visits done, the clients in visit order and
+  // the road km of that day — from the starting point, through the visits and back, when a
+  // starting point is set; otherwise only between visits. The starting point is kept on this
+  // device only. Road km come from OSRM like the visit plan; without it the km are straight-line
+  // and marked "≈". Visits of clients without a location are listed but add no km.
+  function kmStartKey(){ return STORAGE_KEY + ":kmstart"; }
+  function kmStart(){
+    try {
+      var s = JSON.parse(localStorage.getItem(kmStartKey()) || "null");
+      return s && isFinite(s.lat) && isFinite(s.lng) ? s : null;
+    } catch(e){ return null; }
+  }
+  function kmDays(month){
+    var days = {};
+    Object.keys(meetings).forEach(function(id){
+      var m = meetings[id];
+      if (!m.visit || !m.visit.done || !validIso(m.date) || m.date.slice(0, 7) !== month) return;
+      (days[m.date] = days[m.date] || []).push(id);
+    });
+    return Object.keys(days).sort().map(function(d){
+      return { date:d, ids:days[d].sort(function(a, b){ return (meetings[a].visit.order || 0) - (meetings[b].visit.order || 0); }) };
+    });
+  }
+  var kmRows = [], kmToken = 0;
+  function kmFmt(r){ return r.km == null ? "a calcular…" : (r.approx ? "≈ " : "") + r.km.toFixed(1).replace(".", ","); }
+  function drawKmTable(){
+    var table = document.getElementById("kmTable");
+    table.innerHTML = "";
+    if (!kmRows.length){
+      table.innerHTML = "<tbody><tr><td class=\"km-empty\">Sem visitas marcadas como feitas neste mês.</td></tr></tbody>";
+      return;
+    }
+    var html = "<thead><tr><th>Data</th><th>Visitas</th><th class=\"num\">km</th></tr></thead><tbody>";
+    var total = 0, approx = false, pending = false;
+    kmRows.forEach(function(r){
+      if (r.km == null) pending = true; else { total += r.km; approx = approx || r.approx; }
+      html += "<tr><td class=\"mono\">" + escapeHtml(formatDateShort(r.date)) + "</td><td>" + escapeHtml(r.names.join(" → ")) +
+        (r.missing ? " <span class=\"hint-inline\">(" + r.missing + " sem localização)</span>" : "") + "</td><td class=\"num mono\">" + escapeHtml(kmFmt(r)) + "</td></tr>";
+    });
+    html += "</tbody><tfoot><tr><th>Total</th><th>" + kmRows.length + " dia" + (kmRows.length > 1 ? "s" : "") + "</th><th class=\"num mono\">" +
+      (pending ? "…" : (approx ? "≈ " : "") + total.toFixed(1).replace(".", ",")) + "</th></tr></tfoot>";
+    table.innerHTML = html;
+  }
+  function renderKmReport(){
+    var token = ++kmToken, start = kmStart();
+    document.getElementById("kmIntro").textContent = "Visitas marcadas como feitas em " + document.getElementById("monthLabel").textContent + ", pela ordem do plano.";
+    document.getElementById("kmStartText").textContent = start
+      ? "Partida e regresso: " + (start.address || start.lat.toFixed(4) + ", " + start.lng.toFixed(4))
+      : "Sem ponto de partida: contam só os km entre visitas.";
+    document.getElementById("kmStartBtn").textContent = start ? "Alterar partida" : "Definir partida";
+    kmRows = kmDays(currentMonth).map(function(d){
+      var pts = d.ids.map(visitPoint).filter(Boolean);
+      return {
+        date:d.date, names:d.ids.map(function(id){ var c = visitClient(id); return c ? c.name : meetings[id].title; }),
+        missing:d.ids.length - pts.length, km:null, approx:false,
+        pts:start && pts.length ? [start].concat(pts, [start]) : pts
+      };
+    });
+    document.getElementById("kmCsvBtn").disabled = true;
+    drawKmTable();
+    var chain = Promise.resolve();
+    kmRows.forEach(function(r){
+      chain = chain.then(function(){
+        if (token !== kmToken) return;
+        if (r.pts.length < 2){ r.km = 0; drawKmTable(); return; }
+        return roadRoute(r.pts).then(function(x){ r.km = x.km; }, function(){ r.km = pathKm(r.pts); r.approx = true; })
+          .then(function(){ if (token === kmToken) drawKmTable(); });
+      });
+    });
+    chain.then(function(){ if (token === kmToken) document.getElementById("kmCsvBtn").disabled = !kmRows.length; });
+  }
+  function openKmReport(){
+    document.getElementById("kmStatus").textContent = "";
+    document.getElementById("kmModalOverlay").hidden = false;
+    renderKmReport();
+  }
+  function closeKmReport(){ document.getElementById("kmModalOverlay").hidden = true; kmToken++; }
+  function setKmStart(){
+    var s = kmStart() || {};
+    openLocationModal({
+      name:"ponto de partida", address:s.address || "", lat:s.lat, lng:s.lng,
+      onSave:function(address, lat, lng){
+        try { localStorage.setItem(kmStartKey(), JSON.stringify({ address:address, lat:lat, lng:lng })); } catch(e){}
+        renderKmReport();
+      },
+      onClear:function(){
+        try { localStorage.removeItem(kmStartKey()); } catch(e){}
+        renderKmReport();
+      }
+    });
+  }
+  function exportKmCSV(){
+    function f(v){ var s = String(v == null ? "" : v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[;"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+    var start = kmStart(), total = 0;
+    var lines = ["Data;Visitas;Km;Notas"];
+    kmRows.forEach(function(r){
+      total += r.km || 0;
+      var notes = [r.approx ? "em linha reta" : "", r.missing ? r.missing + " sem localização" : ""].filter(Boolean).join(", ");
+      lines.push([f(r.date), f(r.names.join(" > ")), f((r.km || 0).toFixed(1).replace(".", ",")), f(notes)].join(";"));
+    });
+    lines.push([f("Total"), f(kmRows.length + " dias"), f(total.toFixed(1).replace(".", ",")), f(start ? "inclui partida e regresso" : "só entre visitas")].join(";"));
+    var blob = new Blob(["\ufeff" + lines.join("\r\n")], { type:"text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = "km-" + currentMonth + ".csv";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+    document.getElementById("kmStatus").textContent = "Descarregado.";
+  }
+
   // ---------- view switching ----------
   function switchView(view){
     // Leaving the "Compras e vendas" page through the tabs: ask before losing typed values.
@@ -4424,6 +4535,11 @@
     document.getElementById("addProjectBottomBtn").addEventListener("click", function(){ openProjectModal(null); });
     document.getElementById("addExpenseBottomBtn").addEventListener("click", function(){ openExpenseModal(null); });
     document.getElementById("exportExpensesBtn").addEventListener("click", exportExpensesCSV);
+    document.getElementById("kmReportBtn").addEventListener("click", openKmReport);
+    document.getElementById("kmStartBtn").addEventListener("click", setKmStart);
+    document.getElementById("kmCsvBtn").addEventListener("click", exportKmCSV);
+    document.getElementById("kmCloseBtn").addEventListener("click", closeKmReport);
+    document.getElementById("kmModalOverlay").addEventListener("click", function(e){ if (e.target === this) closeKmReport(); });
     document.getElementById("prevMonthBtn").addEventListener("click", function(){ shiftMonth(-1); });
     document.getElementById("nextMonthBtn").addEventListener("click", function(){ shiftMonth(1); });
     document.getElementById("closeDayExpensesBtn").addEventListener("click", closeDayExpensesModal);
@@ -4595,6 +4711,7 @@
         if (!document.getElementById("expenseModalOverlay").hidden) closeExpenseModal();
         if (!document.getElementById("dayExpensesModalOverlay").hidden) closeDayExpensesModal();
         if (!document.getElementById("locationModalOverlay").hidden){ closeLocationModal(); return; }
+        if (!document.getElementById("kmModalOverlay").hidden) closeKmReport();
         if (!document.getElementById("clientModalOverlay").hidden) closeClientModal();
         if (!document.getElementById("briefModalOverlay").hidden) closeBrief();
       }
