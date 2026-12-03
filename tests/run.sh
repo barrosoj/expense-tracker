@@ -23,6 +23,11 @@ missing=$(node -e '
   const list = eval(s.match(/var APP_SHELL = (\[[\s\S]*?\]);/)[1]);
   console.log(list.filter(p => p !== "./" && !require("fs").existsSync(p)).join(" "));')
 [ -z "$missing" ] && good "todos os ficheiros do APP_SHELL existem" || bad "ficheiros do APP_SHELL em falta: $missing"
+v_sw=$(sed -n 's/^var CACHE_VERSION = "\(.*\)";/\1/p' sw.js)
+v_app=$(sed -n 's/^  var APP_VERSION = "\(.*\)";/\1/p' app.js)
+v_html=$(sed -n 's/.*<meta name="nuvanea-versao" content="\([^"]*\)".*/\1/p' index.html)
+if [ -n "$v_sw" ] && [ "$v_sw" = "$v_app" ] && [ "$v_sw" = "$v_html" ]; then good "versão igual em sw.js, app.js e index.html ($v_sw)"
+else bad "versões diferentes: sw.js=$v_sw app.js=$v_app index.html=$v_html"; fi
 if [ -n "$BASE" ]; then
   shell=$(node -e '
     const s = require("fs").readFileSync("sw.js", "utf8");
@@ -45,6 +50,9 @@ node tests/excel.test.js || fail=1
 
 step "App no navegador (Drive falsa)"
 node tests/app.e2e.js || fail=1
+
+step "Versões misturadas (index.html antigo com app.js novo)"
+node tests/versao.e2e.js || fail=1
 
 if [ -n "$BASE" ]; then
   step "Documentação"

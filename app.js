@@ -1,6 +1,24 @@
 (function(){
   "use strict";
 
+  // Version of the app files. index.html has the same value in <meta name="nuvanea-versao"> and
+  // sw.js in CACHE_VERSION (tests/run.sh checks that the three match). If they differ, the
+  // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
+  // update) with this newer app.js, and buttons the code expects are missing: reload once to get
+  // matching files instead of running half-broken.
+  var APP_VERSION = "v64";
+  var VERSION_MISMATCH = (function(){
+    var meta = document.querySelector('meta[name="nuvanea-versao"]');
+    if (meta && meta.getAttribute("content") === APP_VERSION) return false;
+    var key = "qt_versao_recarregada", tried = null;
+    try { tried = sessionStorage.getItem(key); } catch(e){}
+    if (tried !== APP_VERSION){
+      try { sessionStorage.setItem(key, APP_VERSION); } catch(e){}
+      location.reload();
+    }
+    return true;
+  })();
+
   // Local data key. Without login: the legacy key. With login: one key per user
   // ("<legacy>:<userId>") so two users on the same device never see each other's data.
   var LEGACY_STORAGE_KEY = "quadroTarefasOffline_v1";
@@ -4452,7 +4470,20 @@
     });
   }
 
+  // Still mixed after the automatic reload (no network): say so instead of a cryptic error.
+  function showUpdateIncomplete(){
+    var banner = document.getElementById("fatalErrorBanner");
+    if (!banner) return;
+    banner.hidden = false;
+    var span = banner.querySelector("span");
+    if (span) span.textContent = "A aplicação está a meio de uma atualização. Quando tiveres boa ligação à internet, recarrega a página (ou fecha e volta a abrir a app).";
+    var btn = document.getElementById("dismissFatalError");
+    if (btn && !btn._wired){ btn._wired = true; btn.addEventListener("click", function(){ banner.hidden = true; }); }
+  }
+
   function showFatalError(where, err){
+    // With mismatched files, errors are expected: the useful message is the update one.
+    if (VERSION_MISMATCH){ showUpdateIncomplete(); return; }
     try {
       var banner = document.getElementById("fatalErrorBanner");
       if (!banner) return;
@@ -4465,6 +4496,7 @@
   }
 
   function main(){
+    if (VERSION_MISMATCH) showUpdateIncomplete();
     try { loadStore(); }
     catch(e){ console.error("loadStore falhou", e); showFatalError("carregar dados", e); }
     forgetStoredSalesCopy();

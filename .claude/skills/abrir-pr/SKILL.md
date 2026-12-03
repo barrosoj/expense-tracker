@@ -29,7 +29,7 @@ Revê cada ponto e atualiza o que se aplicar. Escreve em português de Portugal,
 | muda tabelas ou políticas da base de dados | `supabase/schema.sql` (idempotente: `if not exists`, `drop policy if exists`) e o passo no README |
 | muda a função `supabase/functions/drive` | comentário de rotas no topo de `index.ts`; segredos/deploy no README |
 | muda os Excel modelo | `scripts/make-modelos.py` e volta a gerar `modelos/` com `python3 scripts/make-modelos.py modelos` |
-| muda ficheiros da app (`*.js`, `index.html`, `styles.css`, …) | sobe `CACHE_VERSION` em `sw.js`; ficheiro novo da app → junta-o ao `APP_SHELL` |
+| muda ficheiros da app (`*.js`, `index.html`, `styles.css`, …) | sobe a versão nos três sítios, com o mesmo valor: `CACHE_VERSION` em `sw.js`, `APP_VERSION` em `app.js` e `<meta name="nuvanea-versao">` em `index.html`; ficheiro novo da app → junta-o ao `APP_SHELL` |
 | acrescenta testes ou verificações | secção **Testes** do `README.md` |
 
 Comentários no código: cada função nova ou alterada com comportamento não óbvio leva um comentário curto (em inglês, como o resto do código) a dizer **o quê e porquê**.
@@ -58,11 +58,12 @@ bash tests/run.sh origin/main
 
 Corre, por esta ordem:
 1. sintaxe de todos os `.js` da raiz (`node --check`);
-2. service worker: ficheiros do `APP_SHELL` existem e `CACHE_VERSION` subiu se algum mudou;
+2. service worker: ficheiros do `APP_SHELL` existem, a versão é igual em `sw.js`, `app.js` e `index.html`, e subiu se algum ficheiro da app mudou;
 3. função drive: `deno check`, `deno lint` e `deno test`;
 4. `tests/excel.test.js`: modelos abrem, escrita de compras/vendas/despesas/combustíveis;
 5. `tests/app.e2e.js`: arranque sem erros nem bloqueios da CSP, todos os separadores, ligar a Drive e escolher pasta, estrutura por defeito criada uma só vez, compras e vendas gravadas e relidas;
-6. aviso se o código mudou e o README não.
+6. `tests/versao.e2e.js`: um `index.html` antigo com um `app.js` novo recarrega uma vez e, se continuar antigo, mostra um aviso em vez de erros;
+7. aviso se o código mudou e o README não.
 
 Tem de terminar em `TUDO OK`. Um AVISO de documentação tem de ser resolvido ou justificado na descrição do PR.
 
