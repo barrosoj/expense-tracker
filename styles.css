@@ -1019,3 +1019,7 @@ span.brief-item-text{ cursor:default; }
 .brief-item.is-meeting .brief-item-extra{ font-size:13.5px; color:var(--text); }
 .visits-arrival-btn{ align-self:flex-start; border:none; background:none; padding:0; font:inherit; font-size:12.5px; color:var(--accent); cursor:pointer; text-decoration:underline; }
 .visits-arrival-hint{ margin:0; color:var(--success); }
+
+/* ---------- test-data mode ---------- */
+.test-data-banner{ background:var(--warn-soft); color:var(--text); border-color:var(--warn); }
+.test-data-banner button + button{ margin-left:6px; }

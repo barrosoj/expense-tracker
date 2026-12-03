@@ -6,7 +6,7 @@
   // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
   // update) with this newer app.js, and buttons the code expects are missing: reload once to get
   // matching files instead of running half-broken.
-  var APP_VERSION = "v65";
+  var APP_VERSION = "v66";
   var VERSION_MISMATCH = (function(){
     var meta = document.querySelector('meta[name="nuvanea-version"]');
     if (meta && meta.getAttribute("content") === APP_VERSION) return false;
@@ -197,6 +197,63 @@
   }
 
   // ---------- storage ----------
+  // ---------- test-data mode ----------
+  // Opened locally with ?testdata (see auth.js): the app runs on the fictitious data in
+  // tests/fixtures/sample-data.json, kept in its own store, so everything tested stays recorded
+  // between visits without touching the real account, the cloud or the Drive.
+  var TEST_DATA_KEY = LEGACY_STORAGE_KEY + ":testdata";
+  var TEST_DATA_URL = "tests/fixtures/sample-data.json";
+  var testDataMode = false;
+
+  // "@today", "@today+3", "@today-2" → real dates, so the agenda, visits and deadlines
+  // always look current whatever day the data is loaded.
+  function resolveTestDates(value){
+    if (typeof value === "string"){
+      var m = /^@today([+-]\d+)?$/.exec(value);
+      if (!m) return value;
+      var d = new Date();
+      d.setDate(d.getDate() + (m[1] ? parseInt(m[1], 10) : 0));
+      return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+    }
+    if (Array.isArray(value)) return value.map(resolveTestDates);
+    if (value && typeof value === "object"){
+      var out = {};
+      Object.keys(value).forEach(function(k){ out[k] = resolveTestDates(value[k]); });
+      return out;
+    }
+    return value;
+  }
+
+  // Fetches the fixture, resolves its dates and stores it as the test-data store.
+  function loadTestData(){
+    return fetch(TEST_DATA_URL, { cache:"no-cache" }).then(function(r){
+      if (!r.ok) throw new Error("ficheiro de dados de teste indisponível (" + r.status + ")");
+      return r.json();
+    }).then(function(raw){
+      var data = resolveTestDates(raw), now = Date.now(), out = {};
+      ["clients", "tasks", "meetings", "projects", "expenses"].forEach(function(col){
+        out[col] = {};
+        Object.keys(data[col] || {}).forEach(function(id){
+          out[col][id] = Object.assign({ createdAt:now, updatedAt:now }, data[col][id]);
+        });
+      });
+      localStorage.setItem(TEST_DATA_KEY, JSON.stringify(out));
+    });
+  }
+
+  function showTestDataBanner(){
+    var b = document.getElementById("testDataBanner");
+    if (!b) return;
+    b.hidden = false;
+    document.getElementById("testDataResetBtn").addEventListener("click", function(){
+      if (!window.confirm("Apagar o que testaste e voltar aos dados de teste originais?")) return;
+      loadTestData().then(function(){ location.reload(); }, function(e){ alert("Não foi possível repor: " + (e && e.message ? e.message : e)); });
+    });
+    document.getElementById("testDataExitBtn").addEventListener("click", function(){
+      location.href = location.pathname;
+    });
+  }
+
   function defaultSeed(){
     return {
       clients: {},
@@ -4628,6 +4685,7 @@
 
   function main(){
     if (VERSION_MISMATCH) showUpdateIncomplete();
+    if (testDataMode) showTestDataBanner();
     try { loadStore(); }
     catch(e){ console.error("loadStore falhou", e); showFatalError("carregar dados", e); }
     forgetStoredSalesCopy();
@@ -4695,6 +4753,17 @@
       if (started) return;
       started = true;
       currentUserId = (opts && opts.userId) || null;
+      if (opts && opts.testData){
+        // Own store, no user: saveStore never syncs and the Drive stays off.
+        testDataMode = true;
+        currentUserId = null;
+        STORAGE_KEY = TEST_DATA_KEY;
+        var have = null;
+        try { have = localStorage.getItem(TEST_DATA_KEY); } catch(e){}
+        if (have){ main(); return; }
+        loadTestData().then(main, function(e){ main(); showFatalError("carregar os dados de teste", e); });
+        return;
+      }
       if (currentUserId) STORAGE_KEY = LEGACY_STORAGE_KEY + ":" + currentUserId;
       main();
     }

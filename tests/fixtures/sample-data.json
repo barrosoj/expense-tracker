@@ -1,0 +1,59 @@
+{
+  "_about": "Fictitious data for the test-data mode (open the app locally with ?testdata) and for tests. Dates written as @today, @today+N or @today-N are turned into real dates relative to the day the data is loaded. Nothing here belongs to a real person or company.",
+  "clients": {
+    "c-metal": {
+      "name": "Metalúrgica Exemplo, Lda", "type": "cliente", "nif": "123456789", "sector": "Metalomecânica",
+      "contact": "Ana Exemplo", "phone": "910000001", "email": "ana@metalurgica.example", "notes": "Torneamento de aço inox; prefere visitas de manhã.",
+      "color": "#EF4444", "address": "Zona Industrial, Marinha Grande", "lat": 39.7477, "lng": -8.9326, "order": 1
+    },
+    "c-moldes": {
+      "name": "Moldes de Teste, SA", "type": "cliente", "nif": "500000000", "sector": "Moldes",
+      "contact": "Bruno Teste", "phone": "910000002", "email": "bruno@moldes.example", "notes": "Fresagem de aço temperado (H).",
+      "color": "#10B981", "address": "Zona Industrial, Leiria", "lat": 39.7436, "lng": -8.8071, "order": 2
+    },
+    "c-aero": {
+      "name": "Aero Fictícia", "type": "potencial", "nif": "", "sector": "Aeronáutica",
+      "contact": "Carla Ficção", "phone": "", "email": "", "notes": "Titânio e Inconel; pedido de amostras.",
+      "color": "#3B82F6", "address": "Parque Empresarial, Águeda", "lat": 40.5742, "lng": -8.4441, "order": 3
+    },
+    "c-semloc": {
+      "name": "Oficina Sem Morada", "type": "cliente", "nif": "", "sector": "Manutenção",
+      "contact": "", "phone": "", "email": "", "notes": "Cliente sem localização (não aparece no mapa).",
+      "color": "#F59E0B", "order": 4
+    }
+  },
+  "tasks": {
+    "t-proposta": { "title": "Enviar proposta de fresas KOR", "status": "todo", "priority": "alta", "due": "@today+1", "clientId": "c-moldes", "projectId": "p-furacao", "points": [{ "id": "tp1", "text": "Confirmar diâmetros", "done": true }, { "id": "tp2", "text": "Pedir preço especial", "done": false }] },
+    "t-atrasada": { "title": "Ligar sobre encomenda atrasada", "status": "doing", "priority": "media", "due": "@today-3", "clientId": "c-metal" },
+    "t-hoje": { "title": "Rever stock de pastilhas CNMG", "status": "todo", "priority": "baixa", "due": "@today", "clientId": null },
+    "t-sem-prazo": { "title": "Organizar catálogos no carro", "status": "todo", "priority": "baixa", "due": "" },
+    "t-feita": { "title": "Tarefa já concluída", "status": "done", "priority": "media", "due": "@today-1", "clientId": "c-metal" }
+  },
+  "meetings": {
+    "m-compras": { "title": "Reunião com compras", "date": "@today", "time": "14:30", "clientId": "c-metal", "projectId": null, "agenda": "Rever preços do trimestre.", "notes": "", "summary": "", "actions": [] },
+    "m-engenharia": { "title": "Café com engenharia", "date": "@today", "time": "09:15", "clientId": "c-moldes", "projectId": "p-furacao", "agenda": "", "notes": "", "summary": "", "actions": [{ "id": "a1", "text": "Enviar dados de corte", "done": false }] },
+    "m-passada": { "title": "Teste de ferramenta no torno", "date": "@today-10", "time": "10:00", "clientId": "c-metal", "projectId": null, "agenda": "", "notes": "Vida da pastilha +30% com a nova classe.", "summary": "Cliente quer orçamento para 200 pastilhas.", "actions": [{ "id": "a2", "text": "Fazer orçamento", "done": false }, { "id": "a3", "text": "Enviar relatório do teste", "done": true }] },
+    "m-demo": { "title": "Demonstração de pastilhas", "date": "@today+3", "time": "10:00", "clientId": "c-aero", "projectId": null, "agenda": "Amostras para titânio.", "notes": "", "summary": "", "actions": [] },
+    "v-1": { "title": "Visita Metalúrgica Exemplo", "date": "@today", "clientId": "c-metal", "visit": { "order": 1, "done": true, "doneAt": "@today" }, "actions": [] },
+    "v-2": { "title": "Visita Moldes de Teste", "date": "@today", "clientId": "c-moldes", "visit": { "order": 2, "done": false }, "actions": [] },
+    "v-3": { "title": "Visita Aero Fictícia", "date": "@today", "clientId": "c-aero", "visit": { "order": 3, "done": false }, "actions": [] }
+  },
+  "projects": {
+    "p-furacao": {
+      "name": "Linha nova de furação", "clientId": "c-moldes", "status": "ativo", "description": "Substituir brocas da linha 2.",
+      "schedule": [
+        { "id": "s1", "name": "Testes de ferramenta", "start": "@today-5", "due": "@today+2", "done": false, "doneAt": "" },
+        { "id": "s2", "name": "Orçamento final", "start": "", "due": "@today-1", "done": false, "doneAt": "" },
+        { "id": "s3", "name": "Visita técnica", "start": "", "due": "@today-8", "done": true, "doneAt": "@today-9" }
+      ]
+    },
+    "p-pausado": { "name": "Amostras de titânio", "clientId": "c-aero", "status": "pausado", "description": "", "schedule": [] }
+  },
+  "expenses": {
+    "e-almoco": { "date": "@today-2", "category": "almocos", "payment": null, "fuel": null, "mealWith": "cliente", "mealSupplier": "", "mealColleague": "", "clientId": "c-metal", "supplier": "Restaurante Exemplo", "description": "Almoço com compras", "amount": 23.5, "invoice": null },
+    "e-jantar": { "date": "@today-2", "category": "jantares", "payment": null, "fuel": null, "mealWith": "fornecedor", "mealSupplier": "Kennametal", "mealColleague": "", "clientId": null, "supplier": "Tasca de Teste", "description": "", "amount": 41.8, "invoice": { "nif": "123456789", "type": "FS", "number": "FS 1/123", "atcud": "ABCD1234-123", "vat": 4.78, "total": 41.8 } },
+    "e-combustivel": { "date": "@today-1", "category": "combustivel", "payment": "frota", "fuel": { "card": "0000", "time": "08:10", "station": "Posto Exemplo", "zone": "Leiria", "name": "Vendedor Teste", "kms": 123456, "product": "Gasóleo", "liters": 45.2 }, "mealWith": null, "mealSupplier": "", "mealColleague": "", "clientId": null, "supplier": "Posto Exemplo", "description": "", "amount": 72.3, "invoice": null },
+    "e-portagem": { "date": "@today", "category": "portagens", "payment": null, "fuel": null, "mealWith": null, "mealSupplier": "", "mealColleague": "", "clientId": "c-aero", "supplier": "Via Verde", "description": "A1 Leiria–Águeda", "amount": 8.65, "invoice": null },
+    "e-material": { "date": "@today-20", "category": "material", "payment": null, "fuel": null, "mealWith": null, "mealSupplier": "", "mealColleague": "", "clientId": null, "supplier": "Papelaria Ficção", "description": "Pastas para catálogos", "amount": 12, "invoice": null }
+  }
+}

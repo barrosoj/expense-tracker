@@ -63,6 +63,9 @@ node tests/app.e2e.js || fail=1
 step "Mixed versions (old index.html with new app.js)"
 node tests/version.e2e.js || fail=1
 
+step "Test-data mode (?testdata on this computer)"
+node tests/testdata.e2e.js || fail=1
+
 if [ -n "$BASE" ]; then
   step "Documentation"
   code=$(git diff --name-only "$BASE"...HEAD | grep -E '^(app|drive|auth|sync|receipt|invoice-qr|excel-writer|xlsx-reader)\.js$|^index\.html$|^supabase/|^config\.js$' || true)

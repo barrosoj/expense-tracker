@@ -60,6 +60,15 @@ Server setup (once, for all users):
 
 `python local_server.py --open` (or double-click `open-app.cmd` on Windows) serves the app at http://127.0.0.1:8080, reachable only from this computer.
 
+### Test-data mode
+
+Open http://127.0.0.1:8080/?testdata to try every feature on fictitious data without signing in. The app loads `tests/fixtures/sample-data.json` (clients with and without a location, tasks late/today/without a due date, meetings with times and actions, today's visit plan, projects with stages, and expenses of several kinds, including fleet fuel and an invoice read from a QR code). Dates written as `@today`, `@today+N` or `@today-N` become real dates when the data is loaded, so the agenda and deadlines always look current.
+
+- Everything stays in this browser, in its own store: nothing goes to Supabase or the Google Drive, and the real account's data is not touched.
+- Whatever you test (new meetings, expenses, edits) stays recorded between visits until you press **Repor dados**. **Sair** goes back to the normal sign-in.
+- The mode only works on `localhost`/`127.0.0.1`; on the published site `?testdata` is ignored.
+- To keep a new test scenario for everyone, add it to `tests/fixtures/sample-data.json` (fictitious data only; **Exportar cópia** gives the JSON of what you tested).
+
 ## Tests
 
 Before every pull request, run the standard checks (syntax, versions and service worker, the `drive` function, Excel read/write, the app in a browser with a fake Google Drive, and app updates with mixed file versions):
@@ -67,5 +76,7 @@ Before every pull request, run the standard checks (syntax, versions and service
 ```bash
 bash tests/run.sh origin/main
 ```
+
+`tests/testdata.e2e.js` checks the test-data mode (fixture loaded, nothing sent to the cloud, changes kept, reset, not available on a public address).
 
 It needs Node 18+ with Playwright (`npm install --no-save playwright && npx playwright install chromium`) and [Deno](https://deno.com) 2, and must end with `ALL OK`. Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (`feat(home): …`, `fix(sw): …`, `docs: …`). The rules for opening a PR (Conventional Commits, English, documentation and tests required) are in the skill `.claude/skills/open-pr/SKILL.md`, which Claude Code follows automatically. The `drive` function's tests can also run on their own: `deno test --allow-env supabase/functions/drive/index.test.ts`.

@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <!-- Must match APP_VERSION in app.js and CACHE_VERSION in sw.js (tests/run.sh checks it). -->
-<meta name="nuvanea-version" content="v65" />
+<meta name="nuvanea-version" content="v66" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; font-src 'self' data:; connect-src 'self' https://koqetdjtgecjpmckzeld.supabase.co https://nominatim.openstreetmap.org https://router.project-osrm.org; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
 <title>Nuvanea</title>
 <!-- iOS: torna possível "Adicionar ao ecrã principal" e abrir em ecrã inteiro, sem a barra do Safari -->
@@ -101,6 +101,12 @@
     <button type="button" data-view="clients"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 20v-1.5A3.5 3.5 0 0 0 12 15H7a3.5 3.5 0 0 0-3.5 3.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M20.5 20v-1.5a3.5 3.5 0 0 0-2.6-3.4M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg><span>Clientes</span></button>
   </nav>
   <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Esconder a barra lateral" title="Esconder a barra lateral"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.5 4v16"/><path d="m15.5 10-2 2 2 2"/></svg><span>Esconder barra</span></button>
+  </div>
+
+  <div class="banner test-data-banner" id="testDataBanner" hidden>
+    <span><strong>Modo de dados de teste.</strong> Dados inventados, guardados só neste navegador: nada vai para a nuvem nem para a Google Drive. O que testares fica gravado até carregares em "Repor dados".</span>
+    <button type="button" id="testDataResetBtn">Repor dados</button>
+    <button type="button" id="testDataExitBtn">Sair</button>
   </div>
 
   <div class="banner warn" id="storageWarning" hidden>
