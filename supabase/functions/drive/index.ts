@@ -14,13 +14,21 @@
 //   ALLOWED_ORIGINS                         optional; default: nuvanea.com, GitHub Pages, local server
 // SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
 //
+// Binding: the Google callback does not store the link. It hands the browser a sealed (AES-GCM)
+// "pending link" naming the app user who started the connection and the SHA-256 of a random
+// secret that only the starting browser holds (bind=). The app then confirms it with that
+// user's session and the secret. A consent link sent to someone else is therefore useless:
+// the other person's browser has neither the session nor the secret, and their grant is revoked.
+//
 // Deploy: supabase functions deploy drive --no-verify-jwt
 // (the Google callback arrives without a session; every other route checks the session itself).
 //
 // API ("Authorization: Bearer <Supabase access token>" on all but /callback; "root" = the user's folder):
 //   GET  ?op=status                          → { linked, googleEmail, folderId, folderName }
-//   POST ?op=connect&return=<app url>        → { url }  (Google consent page to open)
+//   POST ?op=connect&return=<app url>&bind=<b> → { url }  (Google consent page to open)
 //   GET  /drive/callback?code&state          ← Google; redirects back to the app with ?drive=…
+//                                              (on success: ?drive=confirm#drive_link=<sealed>)
+//   POST ?op=confirm  body {link, binding}   → status  (stores the link; see "Binding" below)
 //   PUT  ?op=folder&id=<folder id>           → { folderId, folderName }  (choose the folder)
 //   POST ?op=disconnect                      → { ok }  (revokes the Google token, forgets it)
 //   GET  ?op=list&folder=<id>                → { files:[{ id, name, mimeType, modifiedTime }] }
@@ -37,6 +45,8 @@ const SCOPE = "openid email https://www.googleapis.com/auth/drive";
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_DEPTH = 8; // how far below the user's folder a file may sit
 const STATE_TTL_MS = 10 * 60_000;
+const PENDING_TTL_MS = 10 * 60_000; // time to confirm a pending link after Google's consent
+const BIND_RE = /^[A-Za-z0-9_-]{43}$/; // base64url SHA-256
 const DEFAULT_ORIGINS = "https://nuvanea.com,https://www.nuvanea.com,https://barrosoj.github.io,http://127.0.0.1:8080,http://localhost:8080";
 
 class HttpError extends Error {
@@ -301,8 +311,10 @@ async function opStatus(req: Request, _url: URL, user: { id: string }) {
 function redirectUri(): string { return env("SUPABASE_URL").replace(/\/+$/, "") + "/functions/v1/drive/callback"; }
 
 async function opConnect(req: Request, url: URL, user: { id: string; email: string }) {
+  const bind = String(url.searchParams.get("bind") || "");
+  if (!BIND_RE.test(bind)) throw new HttpError(400, "a aplicação está desatualizada: recarrega a página e tenta outra vez");
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  const payload = b64url(enc.encode(JSON.stringify({ u: user.id, r: safeReturn(url.searchParams.get("return")), e: Date.now() + STATE_TTL_MS, n: nonce })));
+  const payload = b64url(enc.encode(JSON.stringify({ u: user.id, r: safeReturn(url.searchParams.get("return")), e: Date.now() + STATE_TTL_MS, n: nonce, b: bind })));
   const state = payload + "." + await sign(payload);
   const params = new URLSearchParams({
     client_id: env("GOOGLE_CLIENT_ID"),
@@ -320,19 +332,19 @@ async function opConnect(req: Request, url: URL, user: { id: string; email: stri
   return json(req, { url: "https://accounts.google.com/o/oauth2/v2/auth?" + params });
 }
 
-async function readState(state: string): Promise<{ u: string; r: string; e: number; n: string } | null> {
+async function readState(state: string): Promise<{ u: string; r: string; e: number; n: string; b: string } | null> {
   const [payload, sig] = String(state || "").split(".");
   if (!payload || !sig) return null;
   const ok = await crypto.subtle.verify("HMAC", await hmacKey(), unb64url(sig), enc.encode(payload));
   if (!ok) return null;
   try {
     const s = JSON.parse(dec.decode(unb64url(payload)));
-    return s && typeof s.u === "string" && typeof s.n === "string" && Number(s.e) > Date.now() ? s : null;
+    return s && typeof s.u === "string" && typeof s.n === "string" && typeof s.b === "string" && Number(s.e) > Date.now() ? s : null;
   } catch { return null; }
 }
 
-function back(to: string, result: string): Response {
-  return new Response(null, { status: 302, headers: { Location: to + "?drive=" + result, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+function back(to: string, result: string, fragment = ""): Response {
+  return new Response(null, { status: 302, headers: { Location: to + "?drive=" + result + fragment, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 }
 
 // Google sends the browser here after the consent page. No Supabase session: the signed,
@@ -368,19 +380,55 @@ async function callback(url: URL): Promise<Response> {
   let googleEmail: string | null = null;
   try { googleEmail = JSON.parse(dec.decode(unb64url(String(j.id_token).split(".")[1]))).email || null; } catch { /* optional */ }
 
-  const previous = await getLink(s.u);
+  // Not stored yet: the browser that started the connection must confirm it (see "Binding").
+  // The sealed pending link travels in the URL fragment, which is never sent to any server.
+  const pending = await encrypt(JSON.stringify({ k: "pending", u: s.u, b: s.b, t: j.refresh_token, g: googleEmail, e: Date.now() + PENDING_TTL_MS }));
+  return back(to, "confirm", "#drive_link=" + pending);
+}
+
+async function revokeGoogle(refreshToken: string) {
+  try {
+    await fetch("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: refreshToken }),
+    });
+  } catch (e) { console.error("google revoke failed", e); }
+}
+
+// The app, back from Google, confirms the pending link with the user's session and the secret
+// kept by the browser that started it. Anything else is refused, and a pending link that reached
+// the wrong user has its Google grant revoked.
+async function opConfirm(req: Request, _url: URL, user: { id: string }) {
+  const body = await req.json().catch(() => null);
+  const sealed = String(body?.link || ""), binding = String(body?.binding || "");
+  if (!sealed || sealed.length > 4096 || !binding || binding.length > 200) throw new HttpError(400, "pedido inválido");
+  let p: { k?: string; u?: string; b?: string; t?: string; g?: string | null; e?: number };
+  try { p = JSON.parse(await decrypt(sealed)); } catch { throw new HttpError(400, "ligação inválida"); }
+  if (p.k !== "pending" || !p.t || !p.u || !p.b) throw new HttpError(400, "ligação inválida");
+  if (p.u !== user.id || b64url(await sha256(binding)) !== p.b) {
+    await revokeGoogle(p.t);
+    throw new HttpError(403, "esta ligação ao Google Drive não foi iniciada nesta conta e neste navegador");
+  }
+  if (!(Number(p.e) > Date.now())) {
+    await revokeGoogle(p.t);
+    throw new HttpError(400, "a ligação expirou: liga o Google Drive outra vez");
+  }
+
+  const previous = await getLink(user.id);
+  const googleEmail = p.g || null;
   const sameAccount = previous && previous.google_email && previous.google_email === googleEmail;
   await saveLink({
-    user_id: s.u,
+    user_id: user.id,
     google_email: googleEmail,
-    refresh_token: await encrypt(j.refresh_token),
+    refresh_token: await encrypt(p.t),
     // Another Google account: its Drive won't have the old folder, so it must be chosen again.
     folder_id: sameAccount ? previous!.folder_id : null,
     folder_name: sameAccount ? previous!.folder_name : null,
   });
-  tokenCache.delete(s.u);
-  for (const k of insideCache.keys()) if (k.startsWith(s.u + ":")) insideCache.delete(k);
-  return back(to, "connected");
+  tokenCache.delete(user.id);
+  for (const k of insideCache.keys()) if (k.startsWith(user.id + ":")) insideCache.delete(k);
+  return opStatus(req, _url, user);
 }
 
 async function opFolder(req: Request, url: URL, user: { id: string }) {
@@ -399,13 +447,7 @@ async function opFolder(req: Request, url: URL, user: { id: string }) {
 async function opDisconnect(req: Request, _url: URL, user: { id: string }) {
   const link = await getLink(user.id);
   if (link) {
-    try {
-      await fetch("https://oauth2.googleapis.com/revoke", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ token: await decrypt(link.refresh_token) }),
-      });
-    } catch (e) { console.error("google revoke failed", e); }
+    try { await revokeGoogle(await decrypt(link.refresh_token)); } catch (e) { console.error("token decrypt failed", e); }
     await deleteLink(user.id);
   }
   return json(req, { ok: true });
@@ -492,6 +534,7 @@ type Op = (req: Request, url: URL, user: { id: string; email: string }) => Promi
 const ROUTES: Record<string, { method: string; run: Op }> = {
   status: { method: "GET", run: opStatus },
   connect: { method: "POST", run: opConnect },
+  confirm: { method: "POST", run: opConfirm },
   folder: { method: "PUT", run: opFolder },
   disconnect: { method: "POST", run: opDisconnect },
   list: { method: "GET", run: opList },

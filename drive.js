@@ -20,17 +20,41 @@
     ["qt_drive_token", "qt_drive_state", "qt_drive_return"].forEach(function(k){ localStorage.removeItem(k); });
   } catch(e){}
 
-  // Result of the Google consent page: the function sends the browser back with ?drive=…
-  var returned = null;
+  // Secret that binds a Drive connection to the browser that started it (see "Binding" in
+  // supabase/functions/drive/index.ts). Only its SHA-256 goes to the server when connecting.
+  var BIND_KEY = "qt_drive_bind";
+
+  // Result of the Google consent page: the function sends the browser back with ?drive=…, and on
+  // success a sealed pending link in the fragment (#drive_link=…) for this browser to confirm.
+  var returned = null, pendingLink = null;
   (function(){
-    var m = /[?&]drive=(connected|cancelled|noscope|error)\b/.exec(location.search);
+    var m = /[?&]drive=(confirm|connected|cancelled|noscope|error)\b/.exec(location.search);
     if (!m) return;
     returned = m[1];
+    var h = /[#&]drive_link=([A-Za-z0-9_-]+)/.exec(location.hash);
+    if (h) pendingLink = h[1];
     var params = new URLSearchParams(location.search);
     params.delete("drive");
     var qs = params.toString();
-    history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
+    var hash = location.hash.replace(/[#&]?drive_link=[A-Za-z0-9_-]+/, "");
+    history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + (hash && hash !== "#" ? hash : ""));
   })();
+
+  function b64url(bytes){
+    var s = "";
+    for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function newBinding(){
+    var secret = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    try { localStorage.setItem(BIND_KEY, secret); } catch(e){}
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)).then(function(d){ return b64url(new Uint8Array(d)); });
+  }
+  function takeBinding(){
+    var v = null;
+    try { v = localStorage.getItem(BIND_KEY); localStorage.removeItem(BIND_KEY); } catch(e){}
+    return v;
+  }
 
   function configured(){ return !!(cfg.googleDrive && cfg.supabaseUrl && cfg.supabaseAnonKey); }
   function auth(){ return window.QuadroAuth; }
@@ -87,11 +111,39 @@
     });
   }
 
+  // Back from Google: confirm the pending link with this user's session and this browser's
+  // secret. Resolves to the new status, or null (and tells the user) when it is refused.
+  function confirmPending(){
+    var link = pendingLink;
+    pendingLink = null;
+    var binding = takeBinding();
+    if (!binding){
+      returned = null;
+      alert("Esta ligação ao Google Drive não foi iniciada neste navegador. Liga o Google Drive a partir da aplicação, neste navegador.");
+      return Promise.resolve(null);
+    }
+    return call({ op:"confirm" }, {
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body:JSON.stringify({ link:link, binding:binding })
+    }).then(function(r){ return r.json(); }).then(function(s){
+      returned = "connected";
+      return s;
+    }, function(e){
+      returned = null;
+      alert("Não foi possível ligar ao Google Drive: " + (e && e.message ? e.message : e));
+      return null;
+    });
+  }
+
   // Asks the server whether this user has linked Drive and chosen a folder.
   function refresh(){
     if (!configured() || !signedIn()) { status = null; return Promise.resolve(null); }
     if (statusLoad) return statusLoad;
-    statusLoad = call({ op:"status" }).then(function(r){ return r.json(); }).then(function(s){
+    var first = pendingLink ? confirmPending() : Promise.resolve(null);
+    statusLoad = first.then(function(confirmed){
+      return confirmed || call({ op:"status" }).then(function(r){ return r.json(); });
+    }).then(function(s){
       status = s; statusLoad = null; changed();
       if (returned){ var r = returned; returned = null; afterReturn(r); }
       return s;
@@ -104,7 +156,10 @@
   }
 
   function afterReturn(result){
-    if (result === "connected"){
+    if (result === "confirm"){
+      // Back without a pending link (an old link or a mangled address): nothing was linked.
+      alert("Não foi possível ligar ao Google Drive. Tenta outra vez.");
+    } else if (result === "connected"){
       if (status && status.linked && !status.folderId) setTimeout(chooseFolder, 300);
     } else if (result === "cancelled"){
       alert("Ligação ao Google Drive cancelada.");
@@ -117,7 +172,9 @@
 
   // Leaves the app for Google's consent page (for this user's own Google account).
   function link(){
-    return call({ op:"connect", "return": location.origin + location.pathname }, { method:"POST" })
+    return newBinding().then(function(bind){
+      return call({ op:"connect", "return": location.origin + location.pathname, bind:bind }, { method:"POST" });
+    })
       .then(function(r){ return r.json(); })
       .then(function(j){ location.href = j.url; })
       .catch(function(e){ alert("Não foi possível ligar ao Google Drive: " + (e && e.message ? e.message : e)); });

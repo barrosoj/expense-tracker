@@ -1,11 +1,12 @@
 // Service worker: caches the app shell so the app works offline once loaded.
 // Bump CACHE_VERSION whenever an app-shell file changes, and set the same value in
 // APP_VERSION (app.js) and <meta name="nuvanea-version"> (index.html).
-var CACHE_VERSION = "v65";
+var CACHE_VERSION = "v66";
 var CACHE_NAME = "quadro-tarefas-" + CACHE_VERSION;
 var APP_SHELL = [
   "./",
   "./index.html",
+  "./frame-guard.js",
   "./styles.css",
   "./config.js",
   "./vendor/supabase.js",
