@@ -55,3 +55,13 @@ Configuração do servidor (uma vez, para todos os utilizadores):
 6. **Limpeza:** no cliente OAuth antigo, remove `https://nuvanea.com/drive-auth.html` (a página já não existe).
 
 Testes da função: `deno test --allow-env supabase/functions/drive/index.test.ts`.
+
+## Testes
+
+Antes de cada pull request corre as verificações padrão (sintaxe, service worker, função `drive`, leitura/escrita de Excel e a app no navegador com uma Google Drive simulada):
+
+```bash
+bash tests/run.sh origin/main
+```
+
+Precisa de Node 18+ com Playwright (`npm install --no-save playwright && npx playwright install chromium`) e de [Deno](https://deno.com) 2. Tem de terminar em `TUDO OK`. As regras para abrir um PR (documentação e testes obrigatórios) estão na skill `.claude/skills/abrir-pr/SKILL.md`, que o Claude Code segue automaticamente.
