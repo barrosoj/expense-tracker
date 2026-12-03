@@ -539,7 +539,7 @@ table.expenses-table{ width:100%; min-width:600px; border-collapse:collapse; fon
   border:1px solid var(--border); background:var(--surface); color:var(--text); }
 .task-meeting-link{ margin:-4px 0 4px; }
 .link-btn{ background:none; border:0; padding:0; font:inherit; color:var(--accent); text-decoration:underline; cursor:pointer; }
-@media (max-width:600px){ .action-item{ flex-wrap:wrap; } .action-item .action-due{ margin-left:28px; } }
+@media (max-width:600px){ .action-item{ flex-wrap:wrap; } .action-item .action-text{ flex:1 1 calc(100% - 72px); } .action-item .action-due{ margin-left:28px; } }
 .actions-add{ display:flex; gap:6px; }
 .actions-add input{ flex:1; }
 .field .actions-add + .field-error, .field select + .actions-add{ margin-top:6px; }
