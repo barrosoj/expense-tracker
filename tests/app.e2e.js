@@ -151,6 +151,69 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   for (let i = 0; i < 12; i++) await page.click("#salesEditPrevBtn"); // …into last year
   check("other years are read-only", await page.evaluate(() => salesEditSale.disabled && salesEditSaveBtn.disabled && !salesEditReadOnly.hidden));
 
+  console.log("Meeting actions are tasks");
+  const isoIn = (days) => page.evaluate((d) => { const x = new Date(); x.setDate(x.getDate() + d); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); }, days);
+  const due = await isoIn(2);
+  await page.evaluate(() => { document.querySelector('[data-view="clients"]').click(); addClientBtn.click(); });
+  await page.fill("#clientName", "Cliente Ações Lda");
+  await page.click("#saveClientBtn");
+  await page.evaluate(() => { document.querySelector('[data-view="meetings"]').click(); addMeetingBottomBtn.click(); });
+  await page.fill("#meetingTitle", "Reunião de arranque");
+  await page.evaluate(() => { const s = meetingClient; s.value = [...s.options].find((o) => o.text === "Cliente Ações Lda").value; s.dispatchEvent(new Event("change", { bubbles: true })); });
+  await page.fill("#newActionInput", "Enviar dados de corte");
+  await page.press("#newActionInput", "Enter");
+  await page.fill("#actionsDraftList .action-due", due);
+  await page.dispatchEvent("#actionsDraftList .action-due", "change");
+  await page.fill("#newActionInput", "Pedir amostras"); // typed but not added: kept on save
+  await page.click("#saveMeetingBtn");
+  const taskRows = () => page.evaluate(() => { document.querySelector('[data-view="tasks"]').click(); return [...document.querySelectorAll(".task-row")].map((r) => r.innerText.replace(/\s+/g, " ")); });
+  let rows = await taskRows();
+  check("each action is a task linked to the meeting", ["Enviar dados de corte", "Pedir amostras"].every((t) => rows.some((r) => r.includes(t) && r.includes("Reunião: Reunião de arranque"))), rows);
+  check("the task takes the meeting's client", rows.some((r) => r.includes("Enviar dados de corte") && r.includes("Cliente Ações Lda")), rows);
+  const agenda = await page.evaluate(() => { document.querySelector('[data-view="home"]').click(); return [...document.querySelectorAll("#agendaDays .agenda-item")].map((r) => r.innerText.replace(/\s+/g, " ")); });
+  check("an action with a due date shows in the agenda", agenda.some((r) => /Enviar dados de corte/.test(r)), agenda);
+  await page.evaluate(() => document.querySelector('[data-view="tasks"]').click());
+  await page.evaluate(() => [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Pedir amostras")).querySelector(".task-row-main").click());
+  check("the task links back to its meeting", await page.evaluate(() => !taskMeetingLink.hidden && /Reunião de arranque/.test(taskMeetingLink.textContent)));
+  await page.evaluate(() => taskMeetingLink.querySelector("button").click());
+  check("the link opens the meeting", await page.evaluate(() => taskModalOverlay.hidden && !meetingModalOverlay.hidden && meetingTitle.value === "Reunião de arranque"));
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    document.querySelector('[data-view="tasks"]').click();
+    const row = [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Enviar dados de corte"));
+    row.querySelector(".task-status").click();
+  });
+  await page.evaluate(() => {
+    const row = [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Enviar dados de corte"));
+    row.querySelector(".task-status").click(); // todo → doing → done
+  });
+  const meetingDraft = () => page.evaluate(() => {
+    document.querySelector('[data-view="meetings"]').click();
+    [...document.querySelectorAll(".meeting-row")].find((r) => r.innerText.includes("Reunião de arranque")).click();
+    return [...document.querySelectorAll("#actionsDraftList .action-item")].map((r) => [r.querySelector(".action-text").textContent, r.querySelector("input[type=checkbox]").checked, r.querySelector(".action-due").value]);
+  });
+  equal("done in Tarefas shows as done in the meeting, with its due date", await meetingDraft(), [["Enviar dados de corte", true, due], ["Pedir amostras", false, ""]]);
+  await page.evaluate(() => [...document.querySelectorAll("#actionsDraftList .action-item")].find((r) => r.innerText.includes("Pedir amostras")).querySelector(".icon-btn").click());
+  await page.click("#saveMeetingBtn");
+  rows = await taskRows();
+  check("removing an action in the meeting removes its task", !rows.some((r) => r.includes("Pedir amostras")), rows);
+
+  console.log("Actions saved by older versions move to tasks");
+  await page.evaluate(() => {
+    const key = "quadroTarefasOffline_v1:u1", data = JSON.parse(localStorage.getItem(key));
+    data.meetings.legacyM = { title: "Reunião antiga", clientId: null, date: "2026-01-10", actions: [{ id: "a1", text: "Ligar ao comprador", done: false }, { id: "a2", text: "Enviar catálogo", done: true }], createdAt: 1, updatedAt: 1 };
+    localStorage.setItem(key, JSON.stringify(data));
+  });
+  const legacy = () => page.evaluate(() => {
+    const data = JSON.parse(localStorage.getItem("quadroTarefasOffline_v1:u1"));
+    return { actions: data.meetings.legacyM.actions, tasks: Object.entries(data.tasks).filter(([, t]) => t.meetingId === "legacyM").map(([id, t]) => [id, t.title, t.status]).sort() };
+  });
+  await open();
+  const moved = { actions: [], tasks: [["act_legacyM_a1", "Ligar ao comprador", "todo"], ["act_legacyM_a2", "Enviar catálogo", "done"]] };
+  equal("older actions become tasks and leave the meeting", await legacy(), moved);
+  await open();
+  equal("starting again creates no duplicates", await legacy(), moved);
+
   check("no page errors", pageErrors.length === 0, pageErrors);
   check("no CSP blocks", cspErrors.length === 0, cspErrors);
   await browser.close();

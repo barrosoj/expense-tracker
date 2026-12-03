@@ -16,7 +16,7 @@ The app's interface is in Portuguese (Portugal); button and screen names below a
 - **Purchases and sales ("Compras e vendas"):** the home screen shows, month by month, the sale value and the purchases per brand, read from the Excel files in your Google Drive. To enter or change the values of a month of the current year, open the **Compras e vendas** page ("+ Registar valor de venda", "+ Registar compras" or tap a brand's value): it has the month's sale value and one field per brand, you can add new brands, and **Gravar** (save) writes everything to those Excel files at once.
 - **Expenses in Excel:** expenses are written automatically to the `Despesas YYYY.xlsx` monthly map, and fleet-card fuel to `Combustiveis YYYY-MM.xlsx`, in the Despesas folder of your Google Drive.
 - **Tasks ("Tarefas"):** organise tasks by status, priority, client and deadline.
-- **Meetings ("Reuniões"):** keep preparation, notes, summary and follow-up actions.
+- **Meetings ("Reuniões"):** keep preparation, notes, summary and follow-up actions. Each follow-up action is also a task in Tarefas, linked to its meeting, with an optional due date that puts it in the agenda; marking it done in either place updates both. Actions saved by older versions are moved to tasks automatically.
 - **Projects ("Projetos"):** track status, description and attached documents.
 - **Clients ("Clientes"):** create clients and link them to tasks, meetings, projects and expenses.
 - **Sync across devices:** sign in with Google to keep the data in the cloud and see the same data on another device. Changes sync when online; you can also use **Sincronizar agora** (sync now).

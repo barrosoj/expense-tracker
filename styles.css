@@ -535,6 +535,11 @@ table.expenses-table{ width:100%; min-width:600px; border-collapse:collapse; fon
 .action-text.done{ color:var(--text-faint); text-decoration:line-through; }
 .action-item .icon-btn{ width:26px; height:26px; box-shadow:none; border-color:transparent; background:transparent; }
 .action-item .icon-btn:hover{ background:var(--surface-2); }
+.action-item .action-due{ flex:none; width:auto; max-width:150px; font:inherit; font-size:13px; padding:4px 6px; border-radius:6px;
+  border:1px solid var(--border); background:var(--surface); color:var(--text); }
+.task-meeting-link{ margin:-4px 0 4px; }
+.link-btn{ background:none; border:0; padding:0; font:inherit; color:var(--accent); text-decoration:underline; cursor:pointer; }
+@media (max-width:600px){ .action-item{ flex-wrap:wrap; } .action-item .action-due{ margin-left:28px; } }
 .actions-add{ display:flex; gap:6px; }
 .actions-add input{ flex:1; }
 .field .actions-add + .field-error, .field select + .actions-add{ margin-top:6px; }
