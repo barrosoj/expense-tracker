@@ -15,10 +15,13 @@ The app's interface is in Portuguese (Portugal); button and screen names below a
 - **Pre-visit summary:** on each planned visit (☰ button), or automatically when you are less than ~300 m from the client with the app open, it shows the last contact, the notes of the latest visits and meetings and the open topics: pending meeting actions, tasks (overdue first) and active projects with their next milestone.
 - **Purchases and sales ("Compras e vendas"):** the home screen shows, month by month, the sale value and the purchases per brand, read from the Excel files in your Google Drive. To enter or change the values of a month of the current year, open the **Compras e vendas** page ("+ Registar valor de venda", "+ Registar compras" or tap a brand's value): it has the month's sale value and one field per brand, you can add new brands, and **Gravar** (save) writes everything to those Excel files at once.
 - **Expenses in Excel:** expenses are written automatically to the `Despesas YYYY.xlsx` monthly map, and fleet-card fuel to `Combustiveis YYYY-MM.xlsx`, in the Despesas folder of your Google Drive.
-- **Tasks ("Tarefas"):** organise tasks by status, priority, client and deadline.
-- **Meetings ("Reuniões"):** keep preparation, notes, summary and follow-up actions.
+- **Tasks ("Tarefas"):** organise tasks by status, priority, client and deadline. A task can repeat every week, every 2 weeks or every month: when you finish it, the next one is created with the next due date.
+- **Meetings ("Reuniões"):** keep preparation, notes, summary and follow-up actions. The list shows the next meetings and visits first and the history below, and can show only meetings or only visits.
 - **Projects ("Projetos"):** track status, description and attached documents.
-- **Clients ("Clientes"):** create clients and link them to tasks, meetings, projects and expenses.
+- **Clients ("Clientes"):** create clients and link them to tasks, meetings, projects and expenses. The client sheet shows the client's history: open tasks, next meetings and visits, the latest contacts, projects and this year's expenses, with "+ Tarefa" and "+ Reunião" for that client.
+- **Search ("Pesquisar"):** one search box (button at the top, or Ctrl+K) finds clients, tasks, meetings, visits, projects and expenses by title, notes, summaries, work points, supplier and more, ignoring accents.
+- **Quick create:** on Início, "+ Novo" asks what to create: task, meeting, visit, expense or client.
+- **Calendar reminders:** "Adicionar ao calendário" in a meeting or task saves an `.ics` file that the phone's calendar opens, with a reminder 15 minutes before (or at 9:00 the day before, for a date without time). It is created on the device; nothing is sent anywhere.
 - **Sync across devices:** sign in with Google to keep the data in the cloud and see the same data on another device. Changes sync when online; you can also use **Sincronizar agora** (sync now).
 - **Offline mode:** changes are stored on the device and sync when the connection comes back.
 - **Backups:** use **Exportar cópia** and **Importar cópia** (export/import a copy) to save or move the data manually.

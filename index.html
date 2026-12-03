@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <!-- Must match APP_VERSION in app.js and CACHE_VERSION in sw.js (tests/run.sh checks it). -->
-<meta name="nuvanea-version" content="v65" />
+<meta name="nuvanea-version" content="v66" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; font-src 'self' data:; connect-src 'self' https://koqetdjtgecjpmckzeld.supabase.co https://nominatim.openstreetmap.org https://router.project-osrm.org; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
 <title>Nuvanea</title>
 <!-- iOS: torna possível "Adicionar ao ecrã principal" e abrir em ecrã inteiro, sem a barra do Safari -->
@@ -74,7 +74,8 @@
       <p class="subtitle">Funciona offline — guarda neste dispositivo e sincroniza com a nuvem quando estás online.</p>
     </div>
     <div class="topbar-actions">
-      <button class="btn btn-primary" id="newItemBtn">+ Nova tarefa</button>
+      <button type="button" class="btn btn-ghost search-btn" id="searchBtn" title="Pesquisar (Ctrl+K)" aria-label="Pesquisar"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>Pesquisar</span></button>
+      <button class="btn btn-primary" id="newItemBtn">+ Novo</button>
       <details class="utility-menu" id="utilityMenu">
         <summary class="btn btn-ghost utility-menu-toggle" aria-label="Abrir menu de opções"><svg class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Opções</span></summary>
         <div class="utility-menu-panel">
@@ -232,6 +233,11 @@
   <main class="board" id="board" hidden></main>
 
   <div class="meetings-view" id="meetingsView" hidden>
+    <div class="segmented meetings-kind" id="meetingsKindSeg" role="group" aria-label="Mostrar">
+      <button type="button" data-val="all" class="active">Todas</button>
+      <button type="button" data-val="meeting">Reuniões</button>
+      <button type="button" data-val="visit">Visitas</button>
+    </div>
     <div class="meetings-list" id="meetingsList"></div>
     <button type="button" class="btn btn-ghost btn-block" id="addMeetingBottomBtn">+ Nova reunião</button>
   </div>
@@ -365,6 +371,22 @@
       </div>
     </div>
 
+    <div class="field-row">
+      <div class="field">
+        <label for="taskRepeat">Repetir <span class="hint-inline">— ao concluir, cria a próxima</span></label>
+        <select id="taskRepeat">
+          <option value="">Não repete</option>
+          <option value="w1">Todas as semanas</option>
+          <option value="w2">De 2 em 2 semanas</option>
+          <option value="m1">Todos os meses</option>
+        </select>
+      </div>
+      <div class="field ics-field">
+        <label>Lembrete</label>
+        <button type="button" class="btn btn-ghost btn-sm ics-btn" id="taskIcsBtn" title="Cria um evento no dia do prazo com aviso às 9h da véspera">Adicionar ao calendário</button>
+      </div>
+    </div>
+
     <div class="field">
       <label>Estado</label>
       <div class="segmented" id="statusSeg" data-value="todo">
@@ -385,6 +407,37 @@
         <button class="btn btn-ghost" id="cancelTaskBtn">Cancelar</button>
         <button class="btn btn-primary" id="saveTaskBtn">Guardar</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="searchModalOverlay" hidden>
+  <div class="modal search-modal" role="dialog" aria-modal="true" aria-labelledby="searchTitle">
+    <h2 id="searchTitle">Pesquisar</h2>
+    <div class="field">
+      <input type="text" id="searchInput" inputmode="search" enterkeyhint="search" autocomplete="off" placeholder="Cliente, tarefa, nota, fornecedor…" aria-label="Pesquisar em tudo" />
+    </div>
+    <div class="search-results" id="searchResults" aria-live="polite"></div>
+    <div class="modal-actions">
+      <span></span>
+      <div class="modal-actions-right"><button type="button" class="btn btn-ghost" id="searchCloseBtn">Fechar</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="createModalOverlay" hidden>
+  <div class="modal create-modal" role="dialog" aria-modal="true" aria-labelledby="createTitle">
+    <h2 id="createTitle">Criar</h2>
+    <div class="create-grid">
+      <button type="button" class="create-opt" data-create="task"><strong>Tarefa</strong><span>com prazo e prioridade</span></button>
+      <button type="button" class="create-opt" data-create="meeting"><strong>Reunião</strong><span>preparação, notas e ações</span></button>
+      <button type="button" class="create-opt" data-create="visit"><strong>Visita</strong><span>acrescenta ao plano do dia</span></button>
+      <button type="button" class="create-opt" data-create="expense"><strong>Despesa</strong><span>ou fotografa a fatura</span></button>
+      <button type="button" class="create-opt" data-create="client"><strong>Cliente</strong><span>ficha nova</span></button>
+    </div>
+    <div class="modal-actions">
+      <span></span>
+      <div class="modal-actions-right"><button type="button" class="btn btn-ghost" id="createCancelBtn">Cancelar</button></div>
     </div>
   </div>
 </div>
@@ -422,6 +475,7 @@
         <input type="time" id="meetingTime" step="300" />
       </div>
     </div>
+    <button type="button" class="btn btn-ghost btn-sm ics-btn" id="meetingIcsBtn" title="Cria um evento com aviso 15 minutos antes (ou às 9h da véspera, sem hora)">Adicionar ao calendário do telemóvel</button>
 
     <div class="field-row">
       <div class="field">
@@ -751,6 +805,8 @@
       <label for="clientNotes">Notas <span class="hint-inline">— opcional</span></label>
       <textarea id="clientNotes" maxlength="1500" placeholder="Condições, horários de entrega, observações…"></textarea>
     </div>
+
+    <section class="client-history" id="clientHistory" hidden aria-label="Histórico do cliente"></section>
 
     <div class="modal-actions">
       <button type="button" class="btn btn-danger" id="deleteClientBtn" hidden>Eliminar</button>

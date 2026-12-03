@@ -6,7 +6,7 @@
   // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
   // update) with this newer app.js, and buttons the code expects are missing: reload once to get
   // matching files instead of running half-broken.
-  var APP_VERSION = "v65";
+  var APP_VERSION = "v66";
   var VERSION_MISMATCH = (function(){
     var meta = document.querySelector('meta[name="nuvanea-version"]');
     if (meta && meta.getAttribute("content") === APP_VERSION) return false;
@@ -935,7 +935,7 @@
     document.getElementById("homeView").hidden = !isHome;
     document.getElementById("clientsView").hidden = !isClients;
     document.getElementById("salesEditView").hidden = !isSalesEdit;
-    document.getElementById("newItemBtn").hidden = isHome || isSalesEdit;
+    document.getElementById("newItemBtn").hidden = isSalesEdit;
     if (isHome || isClients || isSalesEdit){
       document.getElementById("taskQuickAdd").hidden = true;
       document.getElementById("board").hidden = true;
@@ -1199,6 +1199,7 @@
     var cname = inClientGroup ? null : clientName(t.clientId);
     if (cname) subParts.push(cname);
     if (t.projectId && projects[t.projectId]) subParts.push("Projeto: " + projects[t.projectId].name);
+    if (REPEAT_LABEL[t.repeat] && t.status !== "done") subParts.push("↻ " + REPEAT_LABEL[t.repeat]);
     if (t.points && t.points.length){
       var doneCount = t.points.filter(function(p){ return p.done; }).length;
       subParts.push(doneCount + "/" + t.points.length + " pontos");
@@ -1338,13 +1339,23 @@
   function renderMeetingsList(){
     var wrap = document.getElementById("meetingsList");
     wrap.innerHTML = "";
-    var ids = visibleIds().sort(function(a,b){
-      var da = meetings[a].date || "0000-00-00", db2 = meetings[b].date || "0000-00-00";
-      if (da !== db2) return da < db2 ? 1 : -1;
+    var today = todayStr();
+    Array.prototype.forEach.call(document.querySelectorAll("#meetingsKindSeg button"), function(b){ b.classList.toggle("active", b.dataset.val === meetingsKind); });
+    var ids = visibleIds().filter(function(id){ return meetingsKind === "all" || meetingKindOf(meetings[id]) === meetingsKind; });
+    if (ids.length === 0){ wrap.appendChild(el("div", "empty-hint", meetingsKind === "all" ? "Sem reuniões registadas ainda." : "Nada deste tipo.")); return; }
+    function when(id){ var m = meetings[id]; return (m.date || "0000-00-00") + " " + (validTime(m.time) ? m.time : "99:99"); }
+    function upcoming(id){ var m = meetings[id]; return validIso(m.date) && m.date >= today && !(m.visit && m.visit.done); }
+    var next = ids.filter(upcoming).sort(function(a, b){ return when(a) < when(b) ? -1 : (when(a) > when(b) ? 1 : 0); });
+    var past = ids.filter(function(id){ return !upcoming(id); }).sort(function(a, b){
+      if (when(a) !== when(b)) return when(a) < when(b) ? 1 : -1;
       return (meetings[b].createdAt||0) - (meetings[a].createdAt||0);
     });
-    if (ids.length === 0){ wrap.appendChild(el("div", "empty-hint", "Sem reuniões registadas ainda.")); return; }
-    ids.forEach(function(id){ wrap.appendChild(renderMeetingRow(id)); });
+    [["Próximas", next, "meetings-next"], ["Histórico", past, "meetings-past"]].forEach(function(g){
+      if (!g[1].length) return;
+      var head = el("h3", "meetings-group " + g[2]); head.textContent = g[0] + " · " + g[1].length;
+      wrap.appendChild(head);
+      g[1].forEach(function(id){ wrap.appendChild(renderMeetingRow(id)); });
+    });
   }
 
   function renderMeetingRow(id){
@@ -1957,6 +1968,7 @@
   function setTaskStatus(id, statusId){
     if (!tasks[id] || tasks[id].status === statusId) return;
     tasks[id].status = statusId; tasks[id].updatedAt = Date.now();
+    spawnRepeat(id);
     flashTaskId = id;
     saveStore(); render();
   }
@@ -1982,11 +1994,14 @@
       priority: document.getElementById("prioritySeg").dataset.value,
       status: document.getElementById("statusSeg").dataset.value,
       due: document.getElementById("taskDue").value || "",
+      repeat: document.getElementById("taskRepeat").value || "",
       notes: document.getElementById("taskNotes").value.trim(),
       updatedAt: Date.now()
     };
+    var savedId = editingTaskId;
     if (editingTaskId){ tasks[editingTaskId] = Object.assign({}, tasks[editingTaskId], payload); }
-    else { payload.createdAt = Date.now(); var newId = genId(); tasks[newId] = payload; flashTaskId = newId; }
+    else { payload.createdAt = Date.now(); savedId = genId(); tasks[savedId] = payload; flashTaskId = savedId; }
+    spawnRepeat(savedId);
     saveStore(); closeTaskModal(); render();
   }
   function deleteEditingTask(){
@@ -2580,6 +2595,7 @@
       setSegValue("prioritySeg", t.priority || "media");
       setSegValue("statusSeg", t.status || "todo");
       document.getElementById("taskDue").value = t.due || "";
+      document.getElementById("taskRepeat").value = REPEAT_LABEL[t.repeat] ? t.repeat : "";
       document.getElementById("taskNotes").value = t.notes || "";
       pointsDraft = (t.points || []).map(function(p){ return { id:p.id, text:p.text, done:!!p.done }; });
       deleteBtn.hidden = false;
@@ -2593,6 +2609,7 @@
       setSegValue("prioritySeg", p.priority || "media");
       setSegValue("statusSeg", presetStatus || "todo");
       document.getElementById("taskDue").value = p.due || "";
+      document.getElementById("taskRepeat").value = "";
       document.getElementById("taskNotes").value = "";
       pointsDraft = [];
       deleteBtn.hidden = true;
@@ -2732,7 +2749,7 @@
   function closeTaskModal(){ document.getElementById("taskModalOverlay").hidden = true; editingTaskId = null; }
 
   // ---------- meeting modal ----------
-  function openMeetingModal(id, presetDate){
+  function openMeetingModal(id, presetDate, presetClient){
     editingMeetingId = id || null;
     var overlay = document.getElementById("meetingModalOverlay");
     var title = document.getElementById("meetingModalTitle");
@@ -2756,7 +2773,7 @@
       document.getElementById("meetingTitle").value = "";
       document.getElementById("meetingDate").value = validIso(presetDate) ? presetDate : todayStr();
       document.getElementById("meetingTime").value = "";
-      populateClientSelect("meetingClient", activeClientFilter);
+      populateClientSelect("meetingClient", presetClient || activeClientFilter);
       populateProjectSelect("meetingProject", "meetingClient", null);
       document.getElementById("meetingAgenda").value = "";
       document.getElementById("meetingNotes").value = "";
@@ -3162,6 +3179,7 @@
     sectors.forEach(function(s){ var o = document.createElement("option"); o.value = s; dl.appendChild(o); });
     renderClientLocationButton();
     renderClientColorPicker();
+    renderClientHistory(editingClientId);
     var del = document.getElementById("deleteClientBtn");
     del.hidden = !editingClientId;
     resetConfirm(del, "Eliminar");
@@ -4248,6 +4266,240 @@
     reader.readAsText(file);
   }
 
+  // ---------- shared: accent-free matching and small list rows ----------
+  function foldText(s){ return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+  function hitRow(list, title, meta, open, cls){
+    var b = el("button", "hit-row" + (cls ? " " + cls : ""));
+    b.type = "button";
+    var t = el("span", "hit-title"); t.textContent = title || "—"; b.appendChild(t);
+    if (meta){ var m = el("span", "hit-meta"); m.textContent = meta; b.appendChild(m); }
+    b.addEventListener("click", open);
+    list.appendChild(b);
+    return b;
+  }
+  function hideOverlay(id){ var o = document.getElementById(id); if (o) o.hidden = true; }
+
+  // ---------- client sheet: everything about one client ----------
+  // Shown under the client's details: open tasks, next meetings and visits, the latest
+  // contacts, projects and this year's expenses, each one tap away.
+  function renderClientHistory(cid){
+    var box = document.getElementById("clientHistory");
+    box.innerHTML = "";
+    box.hidden = !cid;
+    if (!cid) return;
+    var today = todayStr(), year = today.slice(0, 4);
+    box.appendChild(el("h3", "client-history-title", "Histórico do cliente"));
+    var quick = el("div", "client-history-quick");
+    [["+ Tarefa", function(){ closeClientModal(); openTaskModal(null, null, { clientId:cid }); }],
+     ["+ Reunião", function(){ closeClientModal(); openMeetingModal(null, null, cid); }]].forEach(function(q){
+      var b = el("button", "btn btn-ghost btn-sm", q[0]); b.type = "button"; b.addEventListener("click", q[1]); quick.appendChild(b);
+    });
+    box.appendChild(quick);
+    var any = false;
+    function section(title, ids, row){
+      if (!ids.length) return;
+      any = true;
+      box.appendChild(el("h4", "client-history-sub", title + " · " + ids.length));
+      var list = el("div", "hit-list");
+      ids.forEach(function(id){ row(list, id); });
+      box.appendChild(list);
+    }
+    function go(open){ return function(){ closeClientModal(); open(); }; }
+    var open = Object.keys(tasks).filter(function(id){ return tasks[id].clientId === cid && tasks[id].status !== "done"; })
+      .sort(function(a, b){ return String(tasks[a].due || "9999") < String(tasks[b].due || "9999") ? -1 : 1; });
+    section("Em aberto", open, function(list, id){
+      var t = tasks[id], late = validIso(t.due) && t.due < today;
+      hitRow(list, t.title, validIso(t.due) ? (late ? "atrasada desde " : "prazo ") + formatDateShort(t.due) : "sem prazo",
+        go(function(){ openTaskModal(id); }), late ? "is-late" : "");
+    });
+    var mine = Object.keys(meetings).filter(function(id){ return meetings[id].clientId === cid; });
+    function isUpcoming(m){ return validIso(m.date) && m.date >= today && !(m.visit && m.visit.done); }
+    var next = mine.filter(function(id){ return isUpcoming(meetings[id]); })
+      .sort(function(a, b){ return (meetings[a].date + (meetings[a].time || "")) < (meetings[b].date + (meetings[b].time || "")) ? -1 : 1; });
+    section("Próximas", next, function(list, id){
+      var m = meetings[id];
+      hitRow(list, m.title, (m.visit ? "Visita · " : "") + formatDateShort(m.date) + (validTime(m.time) ? " · " + m.time : ""), go(function(){ openMeetingModal(id); }));
+    });
+    var past = mine.filter(function(id){ return !isUpcoming(meetings[id]); })
+      .sort(function(a, b){ return String(meetings[a].date) < String(meetings[b].date) ? 1 : -1; });
+    var shown = past.slice(0, 6);
+    section("Últimos contactos", shown, function(list, id){
+      var m = meetings[id], first = String(m.summary || m.notes || "").split(/\r?\n/)[0];
+      hitRow(list, m.title, formatDateShort(m.date) + (first ? " · " + first.slice(0, 80) : ""), go(function(){ openMeetingModal(id); }));
+    });
+    if (past.length > shown.length) box.appendChild(el("p", "hint", "E mais " + (past.length - shown.length) + " em Reuniões."));
+    var projs = Object.keys(projects).filter(function(id){ return projects[id].clientId === cid; })
+      .sort(function(a, b){ return (projects[a].status === "concluido") - (projects[b].status === "concluido"); });
+    section("Projetos", projs, function(list, id){
+      var p = projects[id];
+      hitRow(list, p.name, PROJECT_STATUS_LABEL[p.status] || "Ativo", go(function(){ openProjectModal(id); }));
+    });
+    var spent = Object.keys(expenses).filter(function(id){ return expenses[id].clientId === cid && String(expenses[id].date || "").slice(0, 4) === year; });
+    if (spent.length){
+      any = true;
+      var total = spent.reduce(function(s, id){ return s + (Number(expenses[id].amount) || 0); }, 0);
+      box.appendChild(el("p", "client-history-expenses", spent.length + " despesa" + (spent.length > 1 ? "s" : "") + " em " + year + " · " + formatCurrency(total)));
+    }
+    if (!any) box.appendChild(el("p", "hint", "Ainda sem tarefas, reuniões, projetos ou despesas com este cliente."));
+  }
+
+  // ---------- search across everything ----------
+  function searchSources(){
+    var out = [];
+    function add(group, id, title, date, meta, fields, open){ out.push({ group:group, id:id, title:title, date:date || "", meta:meta, text:foldText([title].concat(fields).join(" \n ")), fields:fields, open:open }); }
+    Object.keys(clients).forEach(function(id){
+      var c = clients[id];
+      add("Clientes", id, c.name, "", [c.contact, c.address].filter(Boolean).join(" · "), [c.contact, c.phone, c.email, c.nif, c.sector, c.address, c.notes], function(){ openClientModal(id); });
+    });
+    Object.keys(tasks).forEach(function(id){
+      var t = tasks[id];
+      add("Tarefas", id, t.title, t.due, [clientName(t.clientId), t.status === "done" ? "concluída" : (validIso(t.due) ? "prazo " + formatDateShort(t.due) : "")].filter(Boolean).join(" · "),
+        [t.notes].concat((t.points || []).map(function(p){ return p.text; })), function(){ openTaskModal(id); });
+    });
+    Object.keys(meetings).forEach(function(id){
+      var m = meetings[id];
+      add(m.visit ? "Visitas" : "Reuniões", id, m.title, m.date, [clientName(m.clientId), validIso(m.date) ? formatDateShort(m.date) : ""].filter(Boolean).join(" · "),
+        [m.agenda, m.notes, m.summary].concat((m.actions || []).map(function(a){ return a.text; })), function(){ openMeetingModal(id); });
+    });
+    Object.keys(projects).forEach(function(id){
+      var p = projects[id];
+      add("Projetos", id, p.name, p.updatedAt ? new Date(p.updatedAt).toISOString().slice(0, 10) : "", [clientName(p.clientId), PROJECT_STATUS_LABEL[p.status] || ""].filter(Boolean).join(" · "),
+        [p.description].concat((p.schedule || []).map(function(s){ return s && s.name; })), function(){ openProjectModal(id); });
+    });
+    Object.keys(expenses).forEach(function(id){
+      var x = expenses[id];
+      add("Despesas", id, x.description || x.supplier || "Despesa", x.date, [validIso(x.date) ? formatDateShort(x.date) : "", formatCurrency(Number(x.amount) || 0), clientName(x.clientId)].filter(Boolean).join(" · "),
+        [x.supplier, x.description, x.docNumber, x.nif], function(){ openExpenseModal(id); });
+    });
+    return out;
+  }
+  var SEARCH_ORDER = ["Clientes", "Tarefas", "Reuniões", "Visitas", "Projetos", "Despesas"];
+  function runSearch(){
+    var q = document.getElementById("searchInput").value, box = document.getElementById("searchResults");
+    box.innerHTML = "";
+    var words = foldText(q).split(/\s+/).filter(function(w){ return w.length > 0; });
+    if (!words.length || foldText(q).trim().length < 2){ box.appendChild(el("p", "hint", "Procura em clientes, tarefas, reuniões, visitas, projetos e despesas — títulos, notas, resumos, fornecedores…")); return; }
+    var hits = searchSources().filter(function(s){ return words.every(function(w){ return s.text.indexOf(w) >= 0; }); });
+    if (!hits.length){ box.appendChild(el("p", "hint", "Nada encontrado para «" + q.trim() + "».")); return; }
+    SEARCH_ORDER.forEach(function(g){
+      var group = hits.filter(function(h){ return h.group === g; }).sort(function(a, b){ return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
+      if (!group.length) return;
+      box.appendChild(el("h3", "search-group", g + " · " + group.length));
+      var list = el("div", "hit-list");
+      group.slice(0, 8).forEach(function(h){
+        // Show where the word was found when it is not in the title.
+        var snippet = "";
+        if (foldText(h.title).indexOf(words[0]) < 0){
+          var f = h.fields.filter(function(x){ return x && foldText(x).indexOf(words[0]) >= 0; })[0];
+          if (f){ var flat = String(f).replace(/\s+/g, " "), at = foldText(flat).indexOf(words[0]); snippet = (at > 30 ? "…" : "") + flat.slice(Math.max(0, at - 30), at + 50) + (at + 50 < flat.length ? "…" : ""); }
+        }
+        hitRow(list, h.title, [h.meta, snippet].filter(Boolean).join(" — "), function(){ closeSearch(); h.open(); });
+      });
+      if (group.length > 8) list.appendChild(el("p", "hint", "E mais " + (group.length - 8) + ". Escreve mais palavras para afinar."));
+      box.appendChild(list);
+    });
+  }
+  function openSearch(){
+    document.getElementById("searchModalOverlay").hidden = false;
+    var input = document.getElementById("searchInput");
+    input.select();
+    runSearch();
+    setTimeout(function(){ input.focus(); }, 0);
+  }
+  function closeSearch(){ hideOverlay("searchModalOverlay"); }
+
+  // ---------- "+ Novo" on Início: choose what to create ----------
+  function openCreateMenu(){ document.getElementById("createModalOverlay").hidden = false; }
+  function createFromMenu(kind){
+    hideOverlay("createModalOverlay");
+    if (kind === "task") openTaskModal(null);
+    else if (kind === "meeting") openMeetingModal(null);
+    else if (kind === "expense") openExpenseModal(null);
+    else if (kind === "client") openClientModal(null);
+    else if (kind === "visit"){
+      var sel = document.getElementById("visitsClientSelect");
+      document.getElementById("visitsTitle").scrollIntoView({ block:"start", behavior:"smooth" });
+      setTimeout(function(){ sel.focus(); }, 300);
+    }
+  }
+
+  // ---------- repeating tasks ----------
+  var REPEAT_LABEL = { w1:"todas as semanas", w2:"de 2 em 2 semanas", m1:"todos os meses" };
+  function addRepeat(iso, rule){
+    var p = iso.split("-").map(Number), d;
+    if (rule === "m1"){
+      d = new Date(p[0], p[1], 1); // first day of next month
+      var last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      d.setDate(Math.min(p[2], last));
+    } else {
+      d = new Date(p[0], p[1] - 1, p[2] + (rule === "w2" ? 14 : 7));
+    }
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  // When a repeating task is done, the next one is created once, due on the next date from today on.
+  function spawnRepeat(id){
+    var t = tasks[id];
+    if (!t || !REPEAT_LABEL[t.repeat] || t.status !== "done" || t.repeatNextId) return;
+    var today = todayStr(), due = addRepeat(validIso(t.due) ? t.due : today, t.repeat), guard = 0;
+    while (due < today && guard++ < 500) due = addRepeat(due, t.repeat);
+    var nid = genId(), now = Date.now();
+    var copy = Object.assign({}, t, { status:"todo", due:due, createdAt:now, updatedAt:now,
+      points:(t.points || []).map(function(p){ return { id:genId(), text:p.text, done:false }; }) });
+    delete copy.repeatNextId; delete copy.meetingId;
+    tasks[nid] = copy;
+    tasks[id] = Object.assign({}, t, { repeatNextId:nid, updatedAt:now });
+  }
+
+  // ---------- add to the phone's calendar (.ics with a reminder) ----------
+  function icsText(s){ return String(s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
+  function icsStamp(d){ return d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0") + "T" + String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0") + "00"; }
+  // o: { uid, title, date, time, description, location } → calendar file; a timed event warns
+  // 15 minutes before, an all-day one at 9:00 the day before.
+  function buildIcs(o){
+    var p = o.date.split("-").map(Number), lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Nuvanea//PT", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
+      "UID:" + o.uid + "@nuvanea", "DTSTAMP:" + icsStamp(new Date()), "SUMMARY:" + icsText(o.title)], trigger;
+    if (o.time){
+      var t = o.time.split(":").map(Number), start = new Date(p[0], p[1] - 1, p[2], t[0], t[1]), end = new Date(start.getTime() + 60 * 60000);
+      lines.push("DTSTART:" + icsStamp(start), "DTEND:" + icsStamp(end));
+      trigger = "-PT15M";
+    } else {
+      var next = new Date(p[0], p[1] - 1, p[2] + 1);
+      lines.push("DTSTART;VALUE=DATE:" + o.date.replace(/-/g, ""), "DTEND;VALUE=DATE:" + icsStamp(next).slice(0, 8));
+      trigger = "-PT15H";
+    }
+    if (o.description) lines.push("DESCRIPTION:" + icsText(o.description));
+    if (o.location) lines.push("LOCATION:" + icsText(o.location));
+    lines.push("BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + icsText(o.title), "TRIGGER:" + trigger, "END:VALARM", "END:VEVENT", "END:VCALENDAR");
+    return lines.join("\r\n") + "\r\n";
+  }
+  function downloadIcs(o){
+    var blob = new Blob([buildIcs(o)], { type:"text/calendar;charset=utf-8" });
+    var url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url;
+    a.download = foldText(o.title).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) + ".ics";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+  }
+  function meetingToCalendar(){
+    var title = document.getElementById("meetingTitle").value.trim(), date = document.getElementById("meetingDate").value;
+    if (!title || !validIso(date)){ alert("Escreve o título e a data da reunião primeiro."); return; }
+    var c = clients[document.getElementById("meetingClient").value];
+    downloadIcs({ uid:(editingMeetingId || genId()), title:title + (c ? " · " + c.name : ""), date:date,
+      time:validTime(document.getElementById("meetingTime").value) ? document.getElementById("meetingTime").value : "",
+      description:document.getElementById("meetingAgenda").value.trim(), location:c && c.address ? c.address : "" });
+  }
+  function taskToCalendar(){
+    var title = document.getElementById("taskTitle").value.trim(), due = document.getElementById("taskDue").value;
+    if (!title || !validIso(due)){ alert("Escreve o título e o prazo da tarefa primeiro."); return; }
+    var c = clients[document.getElementById("taskClient").value];
+    downloadIcs({ uid:(editingTaskId || genId()), title:"Prazo: " + title + (c ? " · " + c.name : ""), date:due, time:"",
+      description:document.getElementById("taskNotes").value.trim() });
+  }
+
+  // ---------- meetings list: next first, then history, by kind ----------
+  var meetingsKind = "all";
+  function meetingKindOf(m){ return m.visit ? "visit" : (m.trial ? "trial" : "meeting"); }
+
   // ---------- view switching ----------
   function switchView(view){
     // Leaving the "Compras e vendas" page through the tabs: ask before losing typed values.
@@ -4274,6 +4526,7 @@
     });
 
     document.getElementById("newItemBtn").addEventListener("click", function(){
+      if (currentView === "home"){ openCreateMenu(); return; }
       if (currentView === "clients"){ openClientModal(null); return; }
       if (currentView === "tasks") openTaskModal(null);
       else if (currentView === "meetings") openMeetingModal(null);
@@ -4307,6 +4560,31 @@
     document.getElementById("newItemBtn").title = document.getElementById("newItemBtn").textContent;
 
     document.getElementById("taskQuickAddBtn").addEventListener("click", openNewTaskFromList);
+    document.getElementById("searchBtn").addEventListener("click", openSearch);
+    document.getElementById("searchInput").addEventListener("input", runSearch);
+    document.getElementById("searchCloseBtn").addEventListener("click", closeSearch);
+    document.getElementById("searchModalOverlay").addEventListener("click", function(e){ if (e.target === this) closeSearch(); });
+    document.getElementById("createModalOverlay").addEventListener("click", function(e){
+      if (e.target === this) { hideOverlay("createModalOverlay"); return; }
+      var opt = e.target.closest("[data-create]");
+      if (opt) createFromMenu(opt.dataset.create);
+    });
+    document.getElementById("createCancelBtn").addEventListener("click", function(){ hideOverlay("createModalOverlay"); });
+    document.getElementById("meetingsKindSeg").addEventListener("click", function(e){
+      var b = e.target.closest("button");
+      if (!b) return;
+      meetingsKind = b.dataset.val; renderMeetingsList();
+    });
+    document.getElementById("meetingIcsBtn").addEventListener("click", meetingToCalendar);
+    document.getElementById("taskIcsBtn").addEventListener("click", taskToCalendar);
+    // Ctrl+K (or / outside a text field) opens the search.
+    document.addEventListener("keydown", function(e){
+      var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") || (e.key === "/" && !typing)){
+        if (document.querySelector(".app").hidden) return;
+        e.preventDefault(); openSearch();
+      }
+    });
     document.getElementById("addStepBtn").addEventListener("click", addStepFromForm);
     document.getElementById("stepWeeks").addEventListener("input", stepWeeksChanged);
     document.getElementById("stepDue").addEventListener("change", stepDueChanged);
@@ -4597,6 +4875,8 @@
         if (!document.getElementById("locationModalOverlay").hidden){ closeLocationModal(); return; }
         if (!document.getElementById("clientModalOverlay").hidden) closeClientModal();
         if (!document.getElementById("briefModalOverlay").hidden) closeBrief();
+        hideOverlay("searchModalOverlay");
+        hideOverlay("createModalOverlay");
       }
     });
   }
