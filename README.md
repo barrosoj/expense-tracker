@@ -35,6 +35,10 @@ Abre o endereço acima no navegador e inicia sessão com a tua conta Google. Par
 
 Cada utilizador liga a **sua própria** Google Drive e escolhe uma pasta (botão **Google Drive** na conta, ou o aviso no Início). É nessa pasta que a app lê as Compras e Vendas e grava as Despesas em Excel. O navegador nunca recebe um token do Google: a app fala com a função `drive` do Supabase (`supabase/functions/drive`), que guarda o token de cada utilizador **encriptado** na tabela `drive_links` (sem acesso a partir do navegador) e só mexe na pasta escolhida por esse utilizador e nas suas subpastas.
 
+Ao ligar a pasta, a app cria o que faltar: as subpastas **Compras**, **Vendas** e **Despesas**, com os Excel modelo em branco da pasta `modelos/` (`Compras.xlsx`, `Vendas.xlsx`, `Despesas.xlsx`, `Combustiveis.xlsx`). O que já existe nunca é alterado. Os modelos são gerados por `python3 scripts/make-modelos.py modelos`.
+
+No **Início** dá para registar compras (por marca) e o valor de venda de cada mês do ano atual: a app grava o valor na célula certa do Excel da pasta Compras ou Vendas (uma marca nova ganha uma linha nova) e mantém o resto do ficheiro igual. Os Excel têm de ser `.xlsx` (não Google Sheets nativos).
+
 Configuração do servidor (uma vez, para todos os utilizadores):
 
 1. **Base de dados:** corre outra vez `supabase/schema.sql` no SQL Editor do Supabase (cria a tabela `drive_links`).

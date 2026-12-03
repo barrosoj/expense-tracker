@@ -145,6 +145,7 @@
         <span class="home-card-label">Valor de venda atual</span>
         <strong class="home-card-value mono" id="homeSaleValue">—</strong>
         <span class="home-card-hint" id="homeSaleHint"></span>
+        <button type="button" class="home-edit-btn" id="homeSaleEditBtn" hidden>Alterar valor de venda</button>
       </article>
       <article class="home-card home-card-purchase">
         <span class="home-card-label">Valor de compra total</span>
@@ -179,8 +180,12 @@
     </section>
 
     <section class="home-brands">
-      <h2 class="home-brands-title">Compras por marca</h2>
+      <div class="home-map-head">
+        <h2 class="home-brands-title">Compras por marca</h2>
+        <button type="button" class="home-edit-btn" id="homePurchaseAddBtn" hidden>+ Adicionar compra</button>
+      </div>
       <ul class="home-brand-list" id="homeBrandList"></ul>
+      <p class="hint home-edit-hint" id="homePurchaseEditHint" hidden>Toca num valor para o alterar. Fica gravado no Excel da pasta Compras.</p>
     </section>
 
     <section class="home-map-card">

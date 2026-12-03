@@ -734,7 +734,212 @@
     });
   }
 
+  // ---------- Compras / Vendas: one value per month ----------
+  // Layout (the same one the app reads): a header row with month columns ("Mes01"…"Mes12",
+  // "Jan"…, "Janeiro"…) and a label column (Descricao/Marca for purchases).
+  //   kind "compra": the row of brand `label` (a new row is added for a new brand);
+  //   kind "venda":  the "Total" row (or the only row when there is no Total row).
+  // value null empties the cell. Only that cell (and, for a new brand, its row) changes.
+  function monthOfHeader(text){
+    var p = plain(text);
+    var m = /^mes0?(\d{1,2})$/.exec(p);
+    if (m){ var k = parseInt(m[1], 10); return k >= 1 && k <= 12 ? k : 0; }
+    for (var i = 0; i < 12; i++) if (p === MONTHS_PLAIN[i] || p === MONTHS_PLAIN[i].slice(0, 3)) return i + 1;
+    return 0;
+  }
+  function isTotal(text){ return /^(sub)?total/.test(plain(text)); }
+  function colLetters(n){
+    var s = "";
+    while (n > 0){ var r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; }
+    return s;
+  }
+  function rowCells(sheet, n){
+    var row = sheet.row(n, false);
+    return row ? byTag(row, "c").filter(function(c){ return c.getAttribute("r"); }) : [];
+  }
+
+  // Moves the references (A1 or A1:B2, with $) for a row inserted at `at`: rows >= at go down one,
+  // and a column range (several rows) that ends right above `at` grows to include the new row.
+  function shiftRefs(formula, at){
+    return formula.split(/("[^"]*")/).map(function(part, i){
+      if (i % 2) return part; // text inside quotes
+      return part.replace(/(\$?[A-Z]{1,3}\$?)(\d+)(?::(\$?[A-Z]{1,3}\$?)(\d+))?(?![\w(])/g, function(all, c1, r1, c2, r2, off, str){
+        // Part of a name, or a reference to another sheet (Folha!A1): leave it.
+        if (off > 0 && /[\w.!]/.test(str.charAt(off - 1))) return all;
+        r1 = +r1;
+        if (c2 === undefined) return c1 + (r1 >= at ? r1 + 1 : r1);
+        r2 = +r2;
+        var nr1 = r1 >= at ? r1 + 1 : r1, nr2 = r2 >= at ? r2 + 1 : (r2 === at - 1 && r1 < r2 ? at : r2);
+        return c1 + nr1 + ":" + c2 + nr2;
+      });
+    }).join("");
+  }
+  function shiftRange(ref, at){ return shiftRefs(ref.replace(/\s+/g, " "), at); }
+
+  // Opens a blank row at `at`, moving that row and the ones below it down.
+  function insertRow(sheet, at){
+    var nums = Object.keys(sheet.rows).map(Number).sort(function(a, b){ return b - a; });
+    nums.forEach(function(n){
+      if (n < at) return;
+      var row = sheet.rows[n];
+      row.setAttribute("r", String(n + 1));
+      byTag(row, "c").forEach(function(c){
+        var p = c.getAttribute("r") && splitRef(c.getAttribute("r"));
+        if (p) c.setAttribute("r", p.col + (n + 1));
+      });
+      delete sheet.rows[n];
+      sheet.rows[n + 1] = row;
+    });
+    byTag(sheet.doc, "f").forEach(function(f){
+      f.textContent = shiftRefs(f.textContent, at);
+      if (f.getAttribute("ref")) f.setAttribute("ref", shiftRange(f.getAttribute("ref"), at));
+    });
+    byTag(sheet.doc, "mergeCell").forEach(function(m){ m.setAttribute("ref", shiftRange(m.getAttribute("ref"), at)); });
+    ["conditionalFormatting", "dataValidation"].forEach(function(tag){
+      byTag(sheet.doc, tag).forEach(function(x){
+        var s = x.getAttribute("sqref");
+        if (s) x.setAttribute("sqref", s.split(" ").map(function(r){ return shiftRange(r, at); }).join(" "));
+      });
+    });
+    var dim = byTag(sheet.doc, "dimension")[0];
+    if (dim) dim.setAttribute("ref", shiftRange(dim.getAttribute("ref"), at));
+  }
+
+  function setMonthValue(buffer, o){
+    var pkg = new Package(buffer);
+    return listSheets(pkg).then(function(info){
+      if (!info.sheets.length) throw new Error("o Excel não tem nenhuma folha");
+      var path = info.sheets[0].path;
+      return pkg.text(path).then(function(xml){
+        var sh = new Sheet(parseXml(xml), info.shared);
+        var nums = Object.keys(sh.rows).map(Number).sort(function(a, b){ return a - b; });
+
+        // Header: the first row (of the first 20) with at least 3 month columns.
+        var headerRow = 0, monthCols = {}, headerCells = [];
+        nums.slice(0, 20).some(function(n){
+          var found = {}, count = 0;
+          rowCells(sh, n).forEach(function(c){
+            var k = monthOfHeader(sh.textOf(c.getAttribute("r")));
+            if (k && !found[k]){ found[k] = splitRef(c.getAttribute("r")).col; count++; }
+          });
+          if (count < 3) return false;
+          headerRow = n; monthCols = found; headerCells = rowCells(sh, n);
+          return true;
+        });
+        if (!headerRow) throw new Error("não encontrei as colunas dos meses (Mes01…Mes12)");
+        var col = monthCols[o.month];
+        if (!col) throw new Error("o Excel não tem a coluna do mês " + String(o.month).padStart(2, "0"));
+        var firstMonth = Math.min.apply(null, Object.keys(monthCols).map(function(k){ return colIndex(monthCols[k]); }));
+
+        var labelCol = null;
+        headerCells.some(function(c){
+          var t = plain(sh.textOf(c.getAttribute("r")));
+          if (o.kind === "compra" && ["marca","brand","descricao","fornecedor","artigo"].indexOf(t) > -1){
+            labelCol = splitRef(c.getAttribute("r")).col; return true;
+          }
+          return false;
+        });
+        if (!labelCol && firstMonth > 1) labelCol = "A";
+
+        var body = nums.filter(function(n){ return n > headerRow; });
+        function label(n){ return labelCol ? sh.textOf(labelCol + n).trim() : ""; }
+        var totalRow = 0;
+        body.some(function(n){ if (isTotal(label(n))){ totalRow = n; return true; } return false; });
+        var dataRows = body.filter(function(n){
+          if (totalRow && n >= totalRow) return false;
+          return label(n) !== "" || rowCells(sh, n).some(function(c){ return sh.textOf(c.getAttribute("r")) !== ""; });
+        });
+
+        var target;
+        if (o.kind === "venda"){
+          if (totalRow) target = totalRow;
+          else if (dataRows.length === 1) target = dataRows[0];
+          else if (!dataRows.length){
+            target = headerRow + 1;
+            if (labelCol) sh.setText(labelCol + target, "Total");
+          } else throw new Error("o Excel de vendas tem várias linhas e nenhuma linha Total");
+          if (sh.hasFormula(col + target))
+            throw new Error("o valor deste mês no Excel é uma fórmula; muda-o no próprio Excel");
+        } else {
+          if (!labelCol) throw new Error("não encontrei a coluna das marcas (Descricao ou Marca)");
+          var want = plain(o.label);
+          if (!want) throw new Error("falta o nome da marca");
+          dataRows.some(function(n){ if (plain(label(n)) === want){ target = n; return true; } return false; });
+          if (!target){
+            var last = dataRows.length ? dataRows[dataRows.length - 1] : headerRow;
+            target = last + 1;
+            if (totalRow && target >= totalRow){ insertRow(sh, totalRow); target = totalRow; }
+            else if (sh.row(target, false) && rowCells(sh, target).some(function(c){ return sh.textOf(c.getAttribute("r")) !== "" || byTag(c, "f").length; })){
+              insertRow(sh, target);
+            }
+            // Same look (and row formulas, such as a Total column) as the brand row above.
+            var model = dataRows.length ? last : 0;
+            if (model){
+              rowCells(sh, model).forEach(function(c){
+                var ref = splitRef(c.getAttribute("r")).col + target;
+                if (c.getAttribute("s")) sh.setStyle(ref, c.getAttribute("s"));
+                var f = byTag(c, "f")[0];
+                if (f && !f.getAttribute("t")){
+                  var nc = sh.cell(ref, true);
+                  while (nc.firstChild) nc.removeChild(nc.firstChild);
+                  nc.removeAttribute("t");
+                  var nf = sh.doc.createElementNS(sh.ns, "f");
+                  nf.textContent = f.textContent.replace(/(\$?[A-Z]{1,3}\$?)(\d+)(?![\w(])/g, function(all, c1, r){ return +r === model ? c1 + target : all; });
+                  nc.appendChild(nf);
+                }
+              });
+            } else {
+              // First brand: a row Total column, if the header has one.
+              headerCells.forEach(function(c){
+                var cl = splitRef(c.getAttribute("r")).col;
+                if (!isTotal(sh.textOf(c.getAttribute("r"))) || cl === labelCol) return;
+                var cols = Object.keys(monthCols).map(function(k){ return colIndex(monthCols[k]); });
+                var nc = sh.cell(cl + target, true), nf = sh.doc.createElementNS(sh.ns, "f");
+                nf.textContent = "SUM(" + colLetters(Math.min.apply(null, cols)) + target + ":" + colLetters(Math.max.apply(null, cols)) + target + ")";
+                nc.appendChild(nf);
+              });
+            }
+            sh.setText(labelCol + target, String(o.label).trim());
+          }
+        }
+
+        if (o.value === null || o.value === undefined) sh.clear(col + target);
+        else {
+          if (sh.hasFormula(col + target)) throw new Error("o valor deste mês no Excel é uma fórmula; muda-o no próprio Excel");
+          var keep = sh.styleOf(col + target);
+          sh.setNumber(col + target, o.value);
+          if (!keep){
+            // A new cell takes the style of the same month in the row above (e.g. € format).
+            var above = 0;
+            for (var r = target - 1; r > headerRow; r--) if (sh.styleOf(col + r)){ above = r; break; }
+            if (above) sh.setStyle(col + target, sh.styleOf(col + above));
+          }
+        }
+        // Totals cached in the file are now out of date: drop them, Excel recalculates on open.
+        sh.dropCachedResults();
+        var last2 = Math.max.apply(null, Object.keys(sh.rows).map(Number));
+        var dim = byTag(sh.doc, "dimension")[0];
+        if (dim){
+          var m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(dim.getAttribute("ref"));
+          if (m && m[3] && +m[4] < last2) dim.setAttribute("ref", m[1] + m[2] + ":" + m[3] + last2);
+        }
+        pkg.setText(path, serializeXml(sh.doc));
+        var calc = byTag(info.workbookDoc, "calcPr")[0];
+        if (!calc){
+          calc = info.workbookDoc.createElementNS(info.workbookDoc.documentElement.namespaceURI, "calcPr");
+          calc.setAttribute("calcId", "191029");
+          var after = byTag(info.workbookDoc, "definedNames")[0] || byTag(info.workbookDoc, "sheets")[0];
+          after.parentNode.insertBefore(calc, after.nextSibling);
+        }
+        calc.setAttribute("fullCalcOnLoad", "1");
+        pkg.setText("xl/workbook.xml", serializeXml(info.workbookDoc));
+        return pkg.build();
+      });
+    });
+  }
+
   window.QuadroExcel = {
+    setMonthValue: setMonthValue,
     buildDespesas: buildDespesas,
     buildCombustiveis: buildCombustiveis,
     workdays: workdays,
