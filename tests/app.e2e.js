@@ -151,6 +151,45 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   for (let i = 0; i < 12; i++) await page.click("#salesEditPrevBtn"); // …into last year
   check("other years are read-only", await page.evaluate(() => salesEditSale.disabled && salesEditSaveBtn.disabled && !salesEditReadOnly.hidden));
 
+  console.log("Tool trial report");
+  await page.evaluate(() => document.querySelector('[data-view="clients"]').click());
+  await page.evaluate(() => addClientBtn.click());
+  await page.fill("#clientName", "Cliente Teste Lda");
+  await page.click("#saveClientBtn");
+  await page.evaluate(() => document.querySelector('[data-view="meetings"]').click());
+  await page.click("#addTrialBtn");
+  check("the trial form opens", await page.evaluate(() => !trialModalOverlay.hidden));
+  check("asks for machine, coolant and material", await page.evaluate(() => ["trial_maquina", "trial_cone", "trial_smax", "trial_refrig", "trial_refapl", "trial_iso", "trial_dureza"].every((id) => document.getElementById(id))));
+  await page.fill("#trial_d_b", "10");
+  await page.fill("#trial_z_b", "4");
+  await page.fill("#trial_vc_b", "200");
+  await page.fill("#trial_fz_b", "0,05");
+  await page.fill("#trial_tciclo_a", "10");
+  await page.fill("#trial_tciclo_b", "8");
+  const calc = () => page.evaluate(() => JSON.parse(JSON.stringify({ s: trial_s_b.value, f: trial_f_b.value, gain: trialGain.textContent }).replace(/[  ]/g, " ")));
+  equal("S and F calculated from Vc, D, z and fz", await calc(), { s: "6366", f: "1273", gain: "+25 %" });
+  await page.click("#saveTrialBtn");
+  check("cannot conclude with required fields missing", await page.evaluate(() => !trialModalOverlay.hidden && !trialMissing.hidden && /Faltam \d+ campos/.test(trialMissing.textContent)));
+  await page.evaluate(() => trialMissing.querySelector("button").click());
+  check("tapping a missing field focuses it", await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("is-invalid")));
+  await page.click("#draftTrialBtn");
+  const badges = () => page.evaluate(() => [...document.querySelectorAll("#meetingsList .trial-badge")].map((b) => b.textContent));
+  equal("a draft is saved as an incomplete trial", await badges(), ["Ensaio incompleto"]);
+  await page.evaluate(() => document.querySelector("#meetingsList .trial-badge").closest(".meeting-row").click());
+  equal("reopening keeps the values", await page.evaluate(() => [trialModalOverlay.hidden, trial_vc_b.value, trial_fz_b.value]), [false, "200", "0,05"]);
+  await page.click('#trialOpSeg [data-val="torn"]');
+  check("turning asks for the part diameter and fn, not z", await page.evaluate(() => !!document.getElementById("trial_dp_a") && !!document.getElementById("trial_fn_a") && !document.getElementById("trial_z_a")));
+  await page.click('#trialOpSeg [data-val="fres"]');
+  await page.evaluate(() => {
+    document.querySelectorAll("#trialModalOverlay [required]").forEach((e) => {
+      if (String(e.value).trim()) return;
+      if (e.tagName === "SELECT") e.selectedIndex = 1; else e.value = "1";
+    });
+  });
+  await page.click("#saveTrialBtn");
+  check("with everything filled the trial is concluded", await page.evaluate(() => trialModalOverlay.hidden));
+  equal("the list shows the concluded trial", await badges(), ["Ensaio"]);
+
   check("no page errors", pageErrors.length === 0, pageErrors);
   check("no CSP blocks", cspErrors.length === 0, cspErrors);
   await browser.close();

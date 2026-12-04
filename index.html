@@ -239,7 +239,10 @@
 
   <div class="meetings-view" id="meetingsView" hidden>
     <div class="meetings-list" id="meetingsList"></div>
-    <button type="button" class="btn btn-ghost btn-block" id="addMeetingBottomBtn">+ Nova reunião</button>
+    <div class="meetings-add-row">
+      <button type="button" class="btn btn-ghost" id="addMeetingBottomBtn">+ Nova reunião</button>
+      <button type="button" class="btn btn-ghost" id="addTrialBtn">+ Ensaio de ferramenta</button>
+    </div>
   </div>
 
   <div class="projects-view" id="projectsView" hidden>
@@ -405,6 +408,62 @@
       <button class="btn btn-ghost" id="briefCloseBtn">Fechar</button>
       <div class="modal-actions-right">
         <button class="btn btn-primary" id="briefNotesBtn">Escrever notas da visita</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="trialModalOverlay" hidden>
+  <div class="modal modal-xl trial-modal" role="dialog" aria-modal="true" aria-labelledby="trialModalTitle">
+    <h2 id="trialModalTitle">Novo ensaio de ferramenta</h2>
+    <p class="hint">Ferramenta atual do cliente contra a proposta, nas mesmas condições. Os campos com <span class="req">*</span> são obrigatórios para concluir o ensaio.</p>
+
+    <div class="segmented" id="trialOpSeg" role="group" aria-label="Operação">
+      <button type="button" data-val="fres" class="active">Fresagem</button>
+      <button type="button" data-val="torn">Torneamento</button>
+      <button type="button" data-val="fur">Furação</button>
+    </div>
+
+    <fieldset class="trial-section"><legend>Cliente e ensaio</legend>
+      <div class="trial-grid">
+        <div class="field"><label for="trialClient">Cliente <span class="req">*</span></label><select id="trialClient" required></select></div>
+        <div class="field"><label for="trialProject">Projeto <span class="hint-inline">— opcional</span></label><select id="trialProject"></select></div>
+        <div class="field"><label for="trialDate">Data <span class="req">*</span></label><input type="date" id="trialDate" required /></div>
+        <div class="field"><label for="trial_contacto">Contacto no cliente</label><input type="text" id="trial_contacto" maxlength="80" /></div>
+        <div class="field"><label for="trial_peca">Peça / referência <span class="req">*</span></label><input type="text" id="trial_peca" maxlength="120" required /></div>
+        <div class="field"><label for="trialKind">Tipo de operação <span class="req">*</span></label><select id="trialKind" required></select></div>
+        <div class="field"><label for="trial_lote">Peças por lote</label><input type="text" inputmode="decimal" id="trial_lote" /></div>
+      </div>
+    </fieldset>
+
+    <div id="trialSections"></div>
+
+    <fieldset class="trial-section"><legend>Ferramenta e parâmetros de corte</legend>
+      <div class="trial-table-wrap"><table class="trial-cmp">
+        <thead><tr><th></th><th scope="col">Atual (concorrente)</th><th scope="col">Ensaio (proposta)</th></tr></thead>
+        <tbody id="trialCmpBody"></tbody>
+      </table></div>
+      <p class="hint">S e F são calculados a partir de Vc, do diâmetro e do avanço. Se a máquina trabalhou com outro valor (override), escreve-o nas notas.</p>
+      <div class="trial-result" aria-live="polite">
+        <div class="trial-result-grid" id="trialResult"></div>
+        <div class="trial-gain"><strong id="trialGain">—</strong><span id="trialGainText"></span></div>
+      </div>
+      <ul class="trial-msgs" id="trialMsgs"></ul>
+    </fieldset>
+
+    <fieldset class="trial-section"><legend>Resultado do ensaio</legend>
+      <div class="trial-grid" id="trialResultFields"></div>
+      <div class="field"><label for="trial_notas">Notas do ensaio</label><textarea id="trial_notas" maxlength="3000" placeholder="Condições, override, observações do operador..."></textarea></div>
+    </fieldset>
+
+    <div class="trial-missing" id="trialMissing" role="alert" hidden></div>
+
+    <div class="modal-actions">
+      <button class="btn btn-danger" id="deleteTrialBtn" hidden>Eliminar</button>
+      <div class="modal-actions-right">
+        <button class="btn btn-ghost" id="cancelTrialBtn">Cancelar</button>
+        <button class="btn btn-ghost" id="draftTrialBtn">Guardar rascunho</button>
+        <button class="btn btn-primary" id="saveTrialBtn">Concluir ensaio</button>
       </div>
     </div>
   </div>

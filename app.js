@@ -1416,6 +1416,7 @@
     sub.appendChild(document.createTextNode(clientName(m.clientId) || "Sem cliente"));
     main.appendChild(sub);
     row.appendChild(main);
+    if (m.trial) row.appendChild(el("div", "meeting-row-badge trial-badge" + (m.trial.complete ? " is-done" : ""), m.trial.complete ? "Ensaio" : "Ensaio incompleto"));
     if (m.visit) row.appendChild(el("div", "meeting-row-badge visit-badge" + (m.visit.done ? " is-done" : ""), m.visit.done ? "Visita feita" : "Visita planeada"));
     var pending = (m.actions || []).filter(function(a){ return !a.done; }).length;
     if (pending > 0){
@@ -2789,7 +2790,322 @@
   function closeTaskModal(){ document.getElementById("taskModalOverlay").hidden = true; editingTaskId = null; }
 
   // ---------- meeting modal ----------
+  // ---------- tool trial (ensaio de ferramenta) ----------
+  // A trial is a meeting with a `trial` object, so it syncs like any meeting (no database change)
+  // and shows up in the agenda, the client's history and the visit brief. The form compares the
+  // customer's current tool with the proposed one under the same conditions; S and F are derived
+  // from Vc, the diameter and the feed, so they always match the recorded cutting data.
+  var TRIAL_OPS = { fres:"Fresagem", torn:"Torneamento", fur:"Furação" };
+  var TRIAL_OPNAMES = {
+    fres:["Desbaste","Semi-acabamento","Acabamento","Fresagem de cavidade","Facejamento","Fresagem de esquadria"],
+    torn:["Desbaste exterior","Acabamento exterior","Interior","Facejamento","Ranhurar / cortar"],
+    fur:["Furação","Furação profunda","Alargamento"]
+  };
+  var TRIAL_KC = { P:2000, M:2300, K:1200, N:800, S:2600, H:3500 }; // kc1 reference, N/mm²
+  // Sections under the general data. Field: [id, label, required, type, unit or options]
+  var TRIAL_SECTIONS = [
+    ["Máquina", [
+      ["maquina","Tipo de máquina",1,"select",["Centro de maquinação 3 eixos","Centro de maquinação 5 eixos","Torno CNC","Torno multitarefas","Torno automático (suíço)","Fresadora convencional","Furadora / roscadora"]],
+      ["modelo","Marca e modelo",0,"text"],
+      ["comando","Comando",0,"select",["Fanuc","Siemens","Heidenhain","Mazatrol","Outro"]],
+      ["cone","Cone / fixação",1,"select",["BT40","SK40 / DIN 69871","HSK-A63","CAT40","Capto C6","VDI 40","Outro"]],
+      ["smax","Rotação máxima",1,"number","rpm"],
+      ["pmax","Potência do spindle",1,"number","kW"],
+      ["estab","Estabilidade da fixação",1,"select",["Boa","Média","Fraca (vibração)"]]
+    ]],
+    ["Refrigeração", [
+      ["refrig","Tipo de refrigeração",1,"select",["Emulsão","Óleo integral","MQL (micro-lubrificação)","Ar comprimido","A seco"]],
+      ["refapl","Aplicação",1,"select",["Externa","Interna (pelo spindle)","Interna + externa"]],
+      ["pressao","Pressão",0,"number","bar"],
+      ["conc","Concentração",0,"number","%"]
+    ]],
+    ["Material da peça", [
+      ["material","Designação",1,"text"],
+      ["iso","Grupo ISO",1,"select",[["P","P · Aço"],["M","M · Inox"],["K","K · Ferro fundido"],["N","N · Alumínio / não ferrosos"],["S","S · Superligas / titânio"],["H","H · Aço temperado"]]],
+      ["dureza","Dureza",1,"text"],
+      ["kc","kc1 (editável)",0,"number","N/mm²"]
+    ]]
+  ];
+  var TRIAL_RESULT = [
+    ["desgaste","Desgaste observado",1,"select",["Desgaste de flanco uniforme","Cratera","Lascagem da aresta","Aresta postiça (BUE)","Entalhe (notch)","Deformação plástica","Quebra"]],
+    ["apara","Apara",0,"select",["Curta / fragmentada","Em espiral","Longa / enrolada"]],
+    ["ra","Rugosidade obtida",0,"number","Ra µm"],
+    ["vib","Vibração / ruído",0,"select",["Nenhuma","Ligeira","Forte"]],
+    ["conclusao","Conclusão",1,"select",["Aprovado","Aprovado com otimização","Não aprovado"]],
+    ["proximo","Próximo passo",0,"text"]
+  ];
+  // Comparison rows: [key, label, unit, required, operations ("*" = all), "calc" for derived values]
+  var TRIAL_ROWS = [
+    ["marca","Marca","",1,"*"], ["ref","Referência / n.º material","",1,"*"], ["classe","Classe / revestimento","",0,"*"],
+    ["d","Diâmetro da ferramenta D","mm",1,"fres fur"], ["dp","Diâmetro da peça D","mm",1,"torn"],
+    ["z","N.º de dentes z","",1,"fres"], ["vc","Velocidade de corte Vc","m/min",1,"*"], ["s","Rotação S","rpm",0,"*","calc"],
+    ["fz","Avanço por dente fz","mm/z",1,"fres"], ["fn","Avanço por rotação fn","mm/rot",1,"torn fur"], ["f","Avanço da mesa F","mm/min",0,"*","calc"],
+    ["ap","Profundidade de corte ap","mm",1,"fres torn"], ["ae","Largura de corte ae","mm",1,"fres"], ["prof","Profundidade do furo","mm",1,"fur"],
+    ["bal","Balanço da ferramenta","mm",0,"fres fur"], ["vida","Vida da ferramenta","peças",1,"*"], ["tciclo","Tempo de ciclo","min/peça",1,"*"],
+    ["preco","Preço da ferramenta","€",0,"*"], ["arestas","Arestas / reafiações","",0,"*"]
+  ];
+  var TEXT_ROWS = { marca:1, ref:1, classe:1 };
+  var editingTrialId = null, trialOp = "fres";
+
+  function trialEl(id){ return document.getElementById("trial_" + id); }
+  function trialStr(id){ var e = trialEl(id); return e ? String(e.value).trim() : ""; }
+  function trialNum(id){ var v = parseFloat(trialStr(id).replace(",", ".")); return isNaN(v) ? NaN : v; }
+  function trialFmt(v, d){ return isFinite(v) ? v.toLocaleString("pt-PT", { maximumFractionDigits:d || 0, minimumFractionDigits:d || 0 }) : "—"; }
+  function trialRowApplies(r){ return r[4] === "*" || r[4].split(" ").indexOf(trialOp) >= 0; }
+
+  function trialFieldHtml(f, value){
+    var id = "trial_" + f[0], v = value == null ? "" : String(value);
+    var label = '<label for="' + id + '">' + escapeHtml(f[1]) + (f[2] ? ' <span class="req">*</span>' : "") +
+      (f[3] === "number" && f[4] ? ' <span class="hint-inline">' + escapeHtml(f[4]) + "</span>" : "") + "</label>";
+    var input;
+    if (f[3] === "select"){
+      input = '<select id="' + id + '"' + (f[2] ? " required" : "") + '><option value="">Escolher…</option>' + f[4].map(function(o){
+        var val = Array.isArray(o) ? o[0] : o, text = Array.isArray(o) ? o[1] : o;
+        return '<option value="' + escapeHtml(val) + '"' + (val === v ? " selected" : "") + ">" + escapeHtml(text) + "</option>";
+      }).join("") + "</select>";
+    } else {
+      input = '<input id="' + id + '" type="' + (f[3] === "number" ? "text\" inputmode=\"decimal" : "text") + '"' + (f[2] ? " required" : "") + ' value="' + escapeHtml(v) + '" />';
+    }
+    return '<div class="field">' + label + input + "</div>";
+  }
+
+  // Draws the generated parts of the form from saved values (t = trial object or {}).
+  function renderTrialForm(t){
+    var vals = t.fields || {};
+    document.getElementById("trialSections").innerHTML = TRIAL_SECTIONS.map(function(sec){
+      return '<fieldset class="trial-section"><legend>' + escapeHtml(sec[0]) + '</legend><div class="trial-grid">' +
+        sec[1].map(function(f){ return trialFieldHtml(f, vals[f[0]]); }).join("") + "</div></fieldset>";
+    }).join("");
+    document.getElementById("trialResultFields").innerHTML = TRIAL_RESULT.map(function(f){ return trialFieldHtml(f, vals[f[0]]); }).join("");
+    renderTrialRows(t.a || {}, t.b || {});
+  }
+
+  function renderTrialRows(a, b){
+    var keep = {};
+    document.querySelectorAll("#trialCmpBody input").forEach(function(i){ keep[i.id] = i.value; });
+    document.getElementById("trialCmpBody").innerHTML = TRIAL_ROWS.filter(trialRowApplies).map(function(r){
+      function cell(side, src){
+        var id = "trial_" + r[0] + "_" + side;
+        var aria = ' aria-label="' + escapeHtml(r[1] + (side === "a" ? " (atual)" : " (ensaio)")) + '"';
+        if (r[5] === "calc") return '<td><input id="' + id + '" class="trial-calc" readonly tabindex="-1"' + aria + " /></td>";
+        var v = keep[id] !== undefined ? keep[id] : (src[r[0]] != null ? src[r[0]] : (r[0] === "arestas" ? "1" : ""));
+        return '<td><input id="' + id + '" type="text"' + (TEXT_ROWS[r[0]] ? "" : ' inputmode="decimal"') + (r[3] ? " required" : "") +
+          ' value="' + escapeHtml(String(v)) + '"' + (r[0] === "marca" && side === "b" ? ' placeholder="Kennametal"' : "") + aria + " /></td>";
+      }
+      return "<tr><th scope=\"row\">" + escapeHtml(r[1]) + (r[3] ? ' <span class="req">*</span>' : "") +
+        (r[2] ? ' <span class="hint-inline">' + escapeHtml(r[2]) + "</span>" : "") + "</th>" + cell("a", a) + cell("b", b) + "</tr>";
+    }).join("");
+    var kind = document.getElementById("trialKind"), cur = kind.value;
+    kind.innerHTML = '<option value="">Escolher…</option>' + TRIAL_OPNAMES[trialOp].map(function(o){
+      return '<option' + (o === cur ? " selected" : "") + ">" + escapeHtml(o) + "</option>";
+    }).join("");
+    document.querySelectorAll("#trialOpSeg button").forEach(function(btn){ btn.classList.toggle("active", btn.dataset.val === trialOp); });
+    calcTrial();
+  }
+
+  // Speed, feed, removal rate, estimated power and tool cost per part for one side ("a" | "b").
+  function calcTrialSide(s){
+    var kc = trialNum("kc") || TRIAL_KC[trialStr("iso")] || NaN;
+    var vc = trialNum("vc_" + s), D = trialOp === "torn" ? trialNum("dp_" + s) : trialNum("d_" + s);
+    var S = 1000 * vc / (Math.PI * D), F, Q, P;
+    if (trialOp === "fres"){
+      F = trialNum("fz_" + s) * trialNum("z_" + s) * S;
+      Q = trialNum("ap_" + s) * trialNum("ae_" + s) * F / 1000;
+      P = trialNum("ap_" + s) * trialNum("ae_" + s) * F * kc / 6e7;
+    } else if (trialOp === "torn"){
+      F = trialNum("fn_" + s) * S;
+      Q = vc * trialNum("ap_" + s) * trialNum("fn_" + s);
+      P = Q * kc / 6e4;
+    } else {
+      F = trialNum("fn_" + s) * S;
+      Q = D * trialNum("fn_" + s) * vc / 4;
+      P = Q * kc / 6e4;
+    }
+    var edges = trialNum("arestas_" + s) || 1;
+    return { S:S, F:F, Q:Q, P:P, cost: trialNum("preco_" + s) / (edges * trialNum("vida_" + s)), t: trialNum("tciclo_" + s) };
+  }
+
+  function calcTrial(){
+    var a = calcTrialSide("a"), b = calcTrialSide("b");
+    ["a", "b"].forEach(function(s){
+      var x = s === "a" ? a : b;
+      if (trialEl("s_" + s)) trialEl("s_" + s).value = trialFmt(x.S);
+      if (trialEl("f_" + s)) trialEl("f_" + s).value = trialFmt(x.F);
+    });
+    function row(k, x, y, d){ return '<span class="k">' + k + '</span><span class="v">' + trialFmt(x, d) + '</span><span class="v hot">' + trialFmt(y, d) + "</span>"; }
+    document.getElementById("trialResult").innerHTML = '<span></span><span class="h">Atual</span><span class="h">Ensaio</span>' +
+      row("S (rpm)", a.S, b.S) + row("F (mm/min)", a.F, b.F) + row("Remoção (cm³/min)", a.Q, b.Q, 1) +
+      row("Potência est. (kW)", a.P, b.P, 2) + row("Ferramenta €/peça", a.cost, b.cost, 2) + row("Ciclo (min/peça)", a.t, b.t, 1);
+    var gain = (a.t / b.t - 1) * 100, lote = trialNum("lote"), saved = (a.t - b.t) * lote / 60;
+    document.getElementById("trialGain").textContent = isFinite(gain) ? (gain >= 0 ? "+" : "") + trialFmt(gain) + " %" : "—";
+    document.getElementById("trialGainText").textContent = isFinite(gain)
+      ? "produtividade com a proposta" + (lote > 0 && isFinite(saved) ? " · " + trialFmt(saved, 1) + " h poupadas em " + trialFmt(lote) + " peças" : "")
+      : "preenche Vc, avanços, diâmetro e tempos de ciclo para ver o ganho";
+    var smax = trialNum("smax"), pmax = trialNum("pmax"), msgs = [];
+    [["atual", a], ["ensaio", b]].forEach(function(p){
+      if (isFinite(p[1].S) && smax > 0 && p[1].S > smax) msgs.push(["warn", "S do " + p[0] + " (" + trialFmt(p[1].S) + " rpm) acima da rotação máxima da máquina."]);
+      if (isFinite(p[1].P) && pmax > 0 && p[1].P > pmax * 0.8) msgs.push(["warn", "Potência estimada do " + p[0] + " acima de 80 % do spindle."]);
+    });
+    if (isFinite(a.cost) && isFinite(b.cost)) msgs.push([b.cost <= a.cost ? "ok" : "warn", "Custo de ferramenta por peça " + (b.cost <= a.cost ? "desce " : "sobe ") + trialFmt(Math.abs(b.cost - a.cost), 2) + " €."]);
+    document.getElementById("trialMsgs").innerHTML = msgs.map(function(m){ return '<li class="' + m[0] + '">' + escapeHtml(m[1]) + "</li>"; }).join("");
+    return { a:a, b:b, gain:gain };
+  }
+
+  // Required fields still empty (number fields must be > 0), in form order.
+  function trialMissing(){
+    return Array.prototype.filter.call(document.querySelectorAll("#trialModalOverlay [required]"), function(e){
+      var v = String(e.value).trim();
+      if (!v) return true;
+      if (e.getAttribute("inputmode") === "decimal"){ var n = parseFloat(v.replace(",", ".")); return !(n > 0); }
+      return false;
+    });
+  }
+  function trialFieldName(e){
+    if (e.getAttribute("aria-label")) return e.getAttribute("aria-label");
+    var lab = e.id && document.querySelector('label[for="' + e.id + '"]');
+    return lab ? lab.firstChild.textContent.trim() : e.id;
+  }
+  function showTrialMissing(list){
+    document.querySelectorAll("#trialModalOverlay .is-invalid").forEach(function(e){ e.classList.remove("is-invalid"); });
+    var box = document.getElementById("trialMissing");
+    if (!list.length){ box.hidden = true; return; }
+    list.forEach(function(e){ e.classList.add("is-invalid"); });
+    box.hidden = false;
+    box.innerHTML = "<strong>Faltam " + list.length + " campo" + (list.length > 1 ? "s" : "") + " obrigatório" + (list.length > 1 ? "s" : "") + ":</strong> " +
+      list.map(function(e){ return '<button type="button" class="link-btn" data-go="' + escapeHtml(e.id) + '">' + escapeHtml(trialFieldName(e)) + "</button>"; }).join(", ");
+  }
+
+  function readTrial(){
+    var fields = {}, a = {}, b = {};
+    TRIAL_SECTIONS.forEach(function(sec){ sec[1].forEach(function(f){ fields[f[0]] = trialStr(f[0]); }); });
+    TRIAL_RESULT.forEach(function(f){ fields[f[0]] = trialStr(f[0]); });
+    ["contacto", "peca", "lote", "notas"].forEach(function(k){ fields[k] = trialStr(k); });
+    fields.kind = document.getElementById("trialKind").value;
+    TRIAL_ROWS.filter(trialRowApplies).forEach(function(r){
+      if (r[5] === "calc") return;
+      a[r[0]] = trialStr(r[0] + "_a"); b[r[0]] = trialStr(r[0] + "_b");
+    });
+    var c = calcTrial();
+    function round(x, d){ return isFinite(x) ? Math.round(x * Math.pow(10, d)) / Math.pow(10, d) : null; }
+    return { op:trialOp, fields:fields, a:a, b:b,
+      calc:{ sA:round(c.a.S, 0), sB:round(c.b.S, 0), fA:round(c.a.F, 0), fB:round(c.b.F, 0), gain:round(c.gain, 1) } };
+  }
+
+  // New trial for a client: reuse the machine, coolant and material of that client's last trial.
+  function lastTrialFields(cid){
+    var best = null;
+    Object.keys(meetings).forEach(function(id){
+      var m = meetings[id];
+      if (m.trial && m.clientId === cid && id !== editingTrialId && (!best || (m.date || "") > (best.date || ""))) best = m;
+    });
+    return best ? best.trial.fields || {} : null;
+  }
+  function prefillTrialFromClient(){
+    if (editingTrialId) return;
+    var prev = lastTrialFields(document.getElementById("trialClient").value);
+    if (!prev) return;
+    TRIAL_SECTIONS.forEach(function(sec){ sec[1].forEach(function(f){
+      var e = trialEl(f[0]);
+      if (e && !String(e.value).trim() && prev[f[0]]) e.value = prev[f[0]];
+    }); });
+    calcTrial();
+  }
+
+  function openTrialModal(id, presetDate){
+    editingTrialId = id && meetings[id] && meetings[id].trial ? id : null;
+    var m = editingTrialId ? meetings[editingTrialId] : null, t = m ? m.trial : {};
+    trialOp = TRIAL_OPS[t.op] ? t.op : "fres";
+    document.getElementById("trialModalTitle").textContent = m ? "Ensaio de ferramenta" : "Novo ensaio de ferramenta";
+    populateClientSelect("trialClient", m ? m.clientId : activeClientFilter);
+    populateProjectSelect("trialProject", "trialClient", m ? m.projectId : null);
+    document.getElementById("trialDate").value = m ? (m.date || todayStr()) : (validIso(presetDate) ? presetDate : todayStr());
+    var f = t.fields || {};
+    trialEl("contacto").value = f.contacto || ""; trialEl("peca").value = f.peca || "";
+    trialEl("lote").value = f.lote || ""; trialEl("notas").value = f.notas || "";
+    document.getElementById("trialKind").innerHTML = f.kind ? "<option selected>" + escapeHtml(f.kind) + "</option>" : "";
+    document.getElementById("trialCmpBody").innerHTML = "";
+    renderTrialForm(t);
+    if (!trialStr("kc") && trialStr("iso")) trialEl("kc").value = TRIAL_KC[trialStr("iso")];
+    showTrialMissing([]);
+    var del = document.getElementById("deleteTrialBtn");
+    del.hidden = !m; resetConfirm(del, "Eliminar");
+    document.getElementById("trialModalOverlay").hidden = false;
+    if (!m) prefillTrialFromClient();
+  }
+  function closeTrialModal(){
+    document.getElementById("trialModalOverlay").hidden = true;
+    editingTrialId = null;
+  }
+
+  // complete=true checks every required field first; a draft is saved as it is.
+  function saveTrial(complete){
+    var missing = trialMissing();
+    if (complete && missing.length){ showTrialMissing(missing); missing[0].focus(); return false; }
+    var t = readTrial();
+    t.complete = !missing.length;
+    var refB = t.b.ref, f = t.fields;
+    var summary = f.conclusao ? "Ensaio " + f.conclusao.toLowerCase() + (refB ? ": " + refB : "") + (t.b.marca ? " (" + t.b.marca + ")" : "") +
+      (t.a.ref ? " vs " + t.a.ref : "") + (t.calc.gain != null ? " · produtividade " + (t.calc.gain >= 0 ? "+" : "") + String(t.calc.gain).replace(".", ",") + " %" : "") : "";
+    var old = editingTrialId ? meetings[editingTrialId] : null;
+    var actions = old ? (old.actions || []) : [];
+    if (f.proximo && !actions.some(function(x){ return x.text === f.proximo; })) actions = actions.concat([{ id:genId(), text:f.proximo, done:false }]);
+    var payload = {
+      title: "Ensaio " + TRIAL_OPS[t.op].toLowerCase() + (refB ? " · " + refB : ""),
+      clientId: document.getElementById("trialClient").value || null,
+      projectId: document.getElementById("trialProject").value || null,
+      date: document.getElementById("trialDate").value || todayStr(),
+      time: old && old.time ? old.time : "",
+      agenda: old ? old.agenda || "" : "",
+      notes: f.notas, summary: summary, actions: actions, trial: t, updatedAt: Date.now()
+    };
+    if (old) meetings[editingTrialId] = Object.assign({}, old, payload);
+    else { payload.createdAt = Date.now(); meetings[genId()] = payload; }
+    saveStore(); closeTrialModal(); render();
+    return true;
+  }
+
+  function wireTrialModal(){
+    var ov = document.getElementById("trialModalOverlay");
+    document.getElementById("addTrialBtn").addEventListener("click", function(){ openTrialModal(null); });
+    document.getElementById("trialOpSeg").addEventListener("click", function(e){
+      var btn = e.target.closest("button");
+      if (!btn || btn.dataset.val === trialOp) return;
+      trialOp = btn.dataset.val;
+      var maq = trialEl("maquina"), cone = trialEl("cone");
+      if (trialOp === "torn"){
+        if (maq && /^Centro|^Fresadora/.test(maq.value)) maq.value = "Torno CNC";
+        if (cone && /^(BT40|SK40|HSK|CAT40)/.test(cone.value)) cone.value = "VDI 40";
+      } else {
+        if (maq && /^Torno/.test(maq.value)) maq.value = "Centro de maquinação 3 eixos";
+        if (cone && cone.value === "VDI 40") cone.value = "BT40";
+      }
+      renderTrialRows({}, {});
+      showTrialMissing([]);
+    });
+    ov.addEventListener("input", function(e){ e.target.classList.remove("is-invalid"); calcTrial(); });
+    ov.addEventListener("change", function(e){
+      if (e.target.id === "trial_iso" && TRIAL_KC[e.target.value]) trialEl("kc").value = TRIAL_KC[e.target.value];
+      if (e.target.id === "trialClient"){ populateProjectSelect("trialProject", "trialClient", null); prefillTrialFromClient(); }
+      e.target.classList.remove("is-invalid");
+      calcTrial();
+    });
+    document.getElementById("trialMissing").addEventListener("click", function(e){
+      var go = e.target.dataset && e.target.dataset.go;
+      if (go && document.getElementById(go)){ document.getElementById(go).focus(); document.getElementById(go).scrollIntoView({ block:"center" }); }
+    });
+    document.getElementById("saveTrialBtn").addEventListener("click", function(){ saveTrial(true); });
+    document.getElementById("draftTrialBtn").addEventListener("click", function(){ saveTrial(false); });
+    document.getElementById("cancelTrialBtn").addEventListener("click", closeTrialModal);
+    document.getElementById("deleteTrialBtn").addEventListener("click", function(){
+      var btn = this;
+      if (btn.dataset.confirming === "1"){ if (editingTrialId) delete meetings[editingTrialId]; saveStore(); closeTrialModal(); render(); }
+      else { btn.dataset.confirming = "1"; btn.textContent = "Confirmar eliminação?"; btn.classList.add("confirming"); }
+    });
+    ov.addEventListener("click", function(e){ if (e.target === ov) closeTrialModal(); });
+  }
+
   function openMeetingModal(id, presetDate){
+    if (id && meetings[id] && meetings[id].trial){ openTrialModal(id); return; }
     editingMeetingId = id || null;
     var overlay = document.getElementById("meetingModalOverlay");
     var title = document.getElementById("meetingModalTitle");
@@ -3298,7 +3614,7 @@
   // open task deadlines and project stages. Overdue ones show on top when the range includes today.
   var agendaStart = null;
   var AGENDA_WD = ["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
-  var AGENDA_KIND = { reuniao:"Reunião", visita:"Visita", tarefa:"Prazo", etapa:"Etapa" };
+  var AGENDA_KIND = { reuniao:"Reunião", visita:"Visita", ensaio:"Ensaio", tarefa:"Prazo", etapa:"Etapa" };
   function validTime(s){ return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(s || "")); }
 
   function agendaItemsFor(date){
@@ -3308,7 +3624,7 @@
       if (m.date !== date) return;
       var isVisit = !!m.visit;
       items.push({
-        kind: isVisit ? "visita" : "reuniao", time: validTime(m.time) ? m.time : "",
+        kind: isVisit ? "visita" : (m.trial ? "ensaio" : "reuniao"), time: validTime(m.time) ? m.time : "",
         order: isVisit ? (m.visit.order || 0) : 0, title: m.title, clientId: m.clientId,
         done: isVisit ? !!m.visit.done : false,
         open: function(){ openMeetingModal(id); }
@@ -3328,7 +3644,7 @@
           open:function(){ openProjectModal(pid); } });
       });
     });
-    var rank = { reuniao:0, visita:0, tarefa:1, etapa:2 };
+    var rank = { reuniao:0, visita:0, ensaio:0, tarefa:1, etapa:2 };
     items.sort(function(a, b){
       if (a.time && b.time && a.time !== b.time) return a.time < b.time ? -1 : 1;
       if (!!a.time !== !!b.time) return a.time ? -1 : 1;
@@ -4478,6 +4794,7 @@
     });
     document.getElementById("homeNextMonthBtn").addEventListener("click", function(){ shiftHomeMonth(1); });
     document.getElementById("addMeetingBottomBtn").addEventListener("click", function(){ openMeetingModal(null); });
+    wireTrialModal();
     document.getElementById("addProjectBottomBtn").addEventListener("click", function(){ openProjectModal(null); });
     document.getElementById("addExpenseBottomBtn").addEventListener("click", function(){ openExpenseModal(null); });
     document.getElementById("exportExpensesBtn").addEventListener("click", exportExpensesCSV);
@@ -4648,6 +4965,7 @@
       if (e.key === "Escape"){
         if (!document.getElementById("taskModalOverlay").hidden) closeTaskModal();
         if (!document.getElementById("meetingModalOverlay").hidden) closeMeetingModal();
+        if (!document.getElementById("trialModalOverlay").hidden) closeTrialModal();
         if (!document.getElementById("projectModalOverlay").hidden) closeProjectModal();
         if (!document.getElementById("expenseModalOverlay").hidden) closeExpenseModal();
         if (!document.getElementById("dayExpensesModalOverlay").hidden) closeDayExpensesModal();
