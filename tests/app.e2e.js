@@ -180,6 +180,7 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   await page.click('#trialOpSeg [data-val="torn"]');
   check("turning asks for the part diameter and fn, not z", await page.evaluate(() => !!document.getElementById("trial_dp_a") && !!document.getElementById("trial_fn_a") && !document.getElementById("trial_z_a")));
   await page.click('#trialOpSeg [data-val="fres"]');
+  equal("switching the operation and back keeps the values", await page.evaluate(() => [trial_d_b.value, trial_z_b.value, trial_fz_b.value]), ["10", "4", "0,05"]);
   await page.evaluate(() => {
     document.querySelectorAll("#trialModalOverlay [required]").forEach((e) => {
       if (String(e.value).trim()) return;
@@ -189,6 +190,19 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   await page.click("#saveTrialBtn");
   check("with everything filled the trial is concluded", await page.evaluate(() => trialModalOverlay.hidden));
   equal("the list shows the concluded trial", await badges(), ["Ensaio"]);
+  await page.evaluate(() => document.querySelector("#meetingsList .trial-badge").closest(".meeting-row").click());
+  await page.evaluate(() => { window.__printed = 0; window.print = () => { window.__printed++; }; });
+  await page.click("#pdfTrialBtn");
+  await page.waitForFunction(() => window.__printed === 1);
+  const report = await page.evaluate(() => ({ title: document.title, text: printReport.innerText.replace(/[  ]/g, " ").replace(/\s+/g, " ") }));
+  check("PDF: the report has the trial's data and results", ["Relatório de ensaio de ferramenta", "Cliente Teste Lda", "Atual (concorrente)", "Ensaio (proposta)", "6366", "1273", "+25 %", "Resultado do ensaio"].every((x) => report.text.includes(x)) && !/Rascunho/.test(report.text), report.text);
+  check("PDF: the file is named after the client and date", /^Ensaio Cliente Teste Lda \d{4}-\d{2}-\d{2}/.test(report.title), report.title);
+  await page.emulateMedia({ media: "print" });
+  check("PDF: only the report is printed", await page.evaluate(() => getComputedStyle(document.querySelector(".app")).display === "none" && getComputedStyle(trialModalOverlay).display === "none" && getComputedStyle(printReport).display === "block"));
+  await page.emulateMedia({ media: "screen" });
+  await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+  check("PDF: after printing the app is back as it was", await page.evaluate(() => document.title === "Nuvanea" && !document.body.classList.contains("print-trial") && printReport.innerHTML === "" && !trialModalOverlay.hidden));
+  await page.click("#cancelTrialBtn");
   console.log("Meeting actions are tasks");
   const isoIn = (days) => page.evaluate((d) => { const x = new Date(); x.setDate(x.getDate() + d); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); }, days);
   const due = await isoIn(2);

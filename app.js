@@ -2939,7 +2939,7 @@
     ["preco","Preço da ferramenta","€",0,"*"], ["arestas","Arestas / reafiações","",0,"*"]
   ];
   var TEXT_ROWS = { marca:1, ref:1, classe:1 };
-  var editingTrialId = null, trialOp = "fres";
+  var editingTrialId = null, trialOp = "fres", trialRowCache = {};
 
   function trialEl(id){ return document.getElementById("trial_" + id); }
   function trialStr(id){ var e = trialEl(id); return e ? String(e.value).trim() : ""; }
@@ -2975,8 +2975,9 @@
   }
 
   function renderTrialRows(a, b){
-    var keep = {};
-    document.querySelectorAll("#trialCmpBody input").forEach(function(i){ keep[i.id] = i.value; });
+    // Values typed for another operation are kept, so switching back and forth loses nothing.
+    var keep = trialRowCache;
+    document.querySelectorAll("#trialCmpBody input").forEach(function(i){ if (!i.readOnly) keep[i.id] = i.value; });
     document.getElementById("trialCmpBody").innerHTML = TRIAL_ROWS.filter(trialRowApplies).map(function(r){
       function cell(side, src){
         var id = "trial_" + r[0] + "_" + side;
@@ -3105,6 +3106,70 @@
     calcTrial();
   }
 
+  // ---------- trial report as PDF ----------
+  // Builds a printable page from what is in the form (a draft too) and opens the browser's print
+  // dialog, where "Guardar como PDF" saves it; on phones the share/print sheet does the same.
+  // Everything is made on the device. The file name suggested by the browser is the page title.
+  function trialOptionText(f, v){
+    if (f[3] !== "select" || !v) return v;
+    var hit = f[4].filter(function(o){ return Array.isArray(o) && o[0] === v; })[0];
+    return hit ? hit[1] : v;
+  }
+  function buildTrialReport(){
+    var t = readTrial(), c = calcTrial(), f = t.fields, missing = trialMissing().length;
+    var client = clients[document.getElementById("trialClient").value], proj = projects[document.getElementById("trialProject").value];
+    var date = document.getElementById("trialDate").value;
+    function esc(v){ return escapeHtml(v == null || v === "" ? "—" : String(v)); }
+    function pairs(list){
+      return "<dl class=\"pr-grid\">" + list.filter(function(p){ return p[1]; }).map(function(p){
+        return "<div><dt>" + escapeHtml(p[0]) + "</dt><dd>" + esc(p[1]) + "</dd></div>";
+      }).join("") + "</dl>";
+    }
+    function section(title, body){ return "<section class=\"pr-section\"><h2>" + escapeHtml(title) + "</h2>" + body + "</section>"; }
+    var h = "<header class=\"pr-head\"><img src=\"brand/logo-simbolo.svg\" alt=\"\" width=\"28\" height=\"28\" />" +
+      "<div><h1>Relatório de ensaio de ferramenta</h1><p>" + esc(client ? client.name : "Sem cliente") + " · " + esc(validIso(date) ? formatDateShort(date) : date) + "</p></div></header>";
+    if (missing) h += "<p class=\"pr-draft\">Rascunho: faltam " + missing + " campo" + (missing > 1 ? "s" : "") + " obrigatório" + (missing > 1 ? "s" : "") + ".</p>";
+    h += section("Ensaio", pairs([["Cliente", client ? client.name : ""], ["Projeto", proj ? proj.name : ""], ["Data", validIso(date) ? formatDateShort(date) : ""],
+      ["Contacto", f.contacto], ["Peça", f.peca], ["Operação", TRIAL_OPS[t.op] + (f.kind ? " · " + f.kind : "")], ["Peças por lote", f.lote]]));
+    TRIAL_SECTIONS.forEach(function(sec){
+      h += section(sec[0], pairs(sec[1].map(function(x){ return [x[1] + (x[3] === "number" && x[4] ? " (" + x[4] + ")" : ""), trialOptionText(x, f[x[0]])]; })));
+    });
+    var rows = TRIAL_ROWS.filter(trialRowApplies).map(function(r){
+      var a = r[5] === "calc" ? trialStr(r[0] + "_a") : t.a[r[0]], b = r[5] === "calc" ? trialStr(r[0] + "_b") : t.b[r[0]];
+      if (!a && !b) return "";
+      return "<tr><th>" + escapeHtml(r[1]) + (r[2] ? " <span>" + escapeHtml(r[2]) + "</span>" : "") + "</th><td>" + esc(a) + "</td><td>" + esc(b) + "</td></tr>";
+    }).join("");
+    h += section("Ferramenta e parâmetros de corte", "<table class=\"pr-table\"><thead><tr><th></th><th>Atual (concorrente)</th><th>Ensaio (proposta)</th></tr></thead><tbody>" + rows + "</tbody></table>");
+    function n(v, d){ return trialFmt(v, d); }
+    var res = [["Rotação S (rpm)", n(c.a.S), n(c.b.S)], ["Avanço F (mm/min)", n(c.a.F), n(c.b.F)], ["Remoção (cm³/min)", n(c.a.Q, 1), n(c.b.Q, 1)],
+      ["Potência estimada (kW)", n(c.a.P, 2), n(c.b.P, 2)], ["Ferramenta (€/peça)", n(c.a.cost, 2), n(c.b.cost, 2)], ["Ciclo (min/peça)", n(c.a.t, 1), n(c.b.t, 1)]];
+    h += section("Resultado calculado", "<div class=\"pr-result\"><table class=\"pr-table\"><thead><tr><th></th><th>Atual</th><th>Ensaio</th></tr></thead><tbody>" +
+      res.map(function(r){ return "<tr><th>" + r[0] + "</th><td>" + r[1] + "</td><td>" + r[2] + "</td></tr>"; }).join("") + "</tbody></table>" +
+      "<div class=\"pr-gain\"><strong>" + escapeHtml(document.getElementById("trialGain").textContent) + "</strong><span>" + escapeHtml(document.getElementById("trialGainText").textContent) + "</span></div></div>" +
+      (document.getElementById("trialMsgs").innerHTML ? "<ul class=\"pr-msgs\">" + document.getElementById("trialMsgs").innerHTML + "</ul>" : ""));
+    h += section("Resultado do ensaio", pairs(TRIAL_RESULT.map(function(x){ return [x[1] + (x[3] === "number" && x[4] ? " (" + x[4] + ")" : ""), trialOptionText(x, f[x[0]])]; })) +
+      (f.notas ? "<h3>Notas</h3><p class=\"pr-notes\">" + escapeHtml(f.notas) + "</p>" : ""));
+    h += "<footer class=\"pr-foot\">Valores S, F, remoção e potência calculados a partir dos dados registados (kc1 " + esc(trialStr("kc") || TRIAL_KC[f.iso]) + " N/mm²). Gerado com Nuvanea a " + formatDateShort(todayStr()) + ".</footer>";
+    return { html:h, title:"Ensaio " + (client ? client.name + " " : "") + (validIso(date) ? date : "") + (t.b.ref ? " " + t.b.ref : "") };
+  }
+  function printTrialReport(){
+    var r = buildTrialReport(), box = document.getElementById("printReport"), oldTitle = document.title;
+    box.innerHTML = r.html;
+    document.body.classList.add("print-trial");
+    document.title = r.title.replace(/[\\/:*?"<>|]+/g, "-").trim();
+    function done(){
+      document.body.classList.remove("print-trial");
+      document.title = oldTitle;
+      box.innerHTML = "";
+      window.removeEventListener("afterprint", done);
+    }
+    window.addEventListener("afterprint", done);
+    // The logo must be loaded before the print snapshot is taken.
+    var img = box.querySelector("img");
+    function go(){ window.print(); }
+    if (img && !img.complete){ img.onload = img.onerror = go; } else go();
+  }
+
   function openTrialModal(id, presetDate){
     editingTrialId = id && meetings[id] && meetings[id].trial ? id : null;
     var m = editingTrialId ? meetings[editingTrialId] : null, t = m ? m.trial : {};
@@ -3118,6 +3183,7 @@
     trialEl("lote").value = f.lote || ""; trialEl("notas").value = f.notas || "";
     document.getElementById("trialKind").innerHTML = f.kind ? "<option selected>" + escapeHtml(f.kind) + "</option>" : "";
     document.getElementById("trialCmpBody").innerHTML = "";
+    trialRowCache = {};
     renderTrialForm(t);
     if (!trialStr("kc") && trialStr("iso")) trialEl("kc").value = TRIAL_KC[trialStr("iso")];
     showTrialMissing([]);
@@ -3189,6 +3255,7 @@
     });
     document.getElementById("saveTrialBtn").addEventListener("click", function(){ saveTrial(true); });
     document.getElementById("draftTrialBtn").addEventListener("click", function(){ saveTrial(false); });
+    document.getElementById("pdfTrialBtn").addEventListener("click", printTrialReport);
     document.getElementById("cancelTrialBtn").addEventListener("click", closeTrialModal);
     document.getElementById("deleteTrialBtn").addEventListener("click", function(){
       var btn = this;
