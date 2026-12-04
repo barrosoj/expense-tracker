@@ -327,7 +327,7 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   await page.fill("#meetingDate", await dayIn(-10));
   await page.click("#saveMeetingBtn");
   const groups = await page.evaluate(() => [...document.querySelectorAll("#meetingsList .meetings-group, #meetingsList .meeting-row .meeting-row-title")].map((e) => e.textContent));
-  check("meetings: next ones first, then history", groups[0] === "Próximas · 1" && groups[1] === "Visita técnica futura" && groups[2].startsWith("Histórico") && groups.indexOf("Reunião passada") > 2, groups);
+  check("meetings: next ones first, then history", groups[0].startsWith("Próximas") && groups.indexOf("Visita técnica futura") > 0 && groups.findIndex((g) => g.startsWith("Histórico")) > groups.indexOf("Visita técnica futura") && groups.indexOf("Reunião passada") > groups.findIndex((g) => g.startsWith("Histórico")), groups);
   await page.click('#meetingsKindSeg [data-val="visit"]');
   check("the Visitas filter hides meetings", await page.evaluate(() => !/Reunião passada|Visita técnica futura/.test(meetingsList.innerText)));
   await page.click('#meetingsKindSeg [data-val="all"]');

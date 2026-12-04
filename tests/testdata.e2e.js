@@ -41,7 +41,9 @@ const KEY = "quadroTarefasOffline_v1:testdata";
   const s1 = await store();
   equal("every collection loaded from the fixture",
     Object.fromEntries(Object.entries(s1).map(([k, v]) => [k, Object.keys(v).length])),
-    Object.fromEntries(["clients", "tasks", "meetings", "projects", "expenses"].map((k) => [k, Object.keys(fixture[k]).length])));
+    Object.fromEntries(["clients", "tasks", "meetings", "projects", "expenses"].map((k) => [k, Object.keys(fixture[k]).length +
+      // meeting actions in the fixture become tasks when the app starts
+      (k === "tasks" ? Object.values(fixture.meetings).reduce((n, m) => n + (m.actions || []).length, 0) : 0)])));
   check("@today dates turned into real dates", !JSON.stringify(s1).includes("@today"));
   const today = await page.evaluate(() => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); });
   equal("a meeting set for @today is today", s1.meetings["m-compras"].date, today);
