@@ -318,6 +318,7 @@
         <button type="button" class="icon-btn" id="nextMonthBtn" title="Mês seguinte">›</button>
       </div>
       <button type="button" class="btn btn-ghost btn-sm" id="exportExpensesBtn">Exportar CSV</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="kmReportBtn">Relatório de km</button>
       <span class="expenses-export-status" id="expensesExportStatus"></span>
       <span class="excel-sync-status" id="excelSyncStatus" role="status" aria-live="polite" hidden></span>
       <button type="button" class="btn btn-ghost btn-sm" id="excelSyncRetryBtn" hidden>Gravar Excel agora</button>
@@ -879,6 +880,26 @@
       <div class="modal-actions-right">
         <button type="button" class="btn btn-ghost" id="cancelClientBtn">Cancelar</button>
         <button type="button" class="btn btn-primary" id="saveClientBtn">Guardar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="kmModalOverlay" hidden>
+  <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="kmTitle">
+    <h2 id="kmTitle">Relatório de km</h2>
+    <p class="hint" id="kmIntro"></p>
+    <div class="km-start">
+      <span id="kmStartText"></span>
+      <button type="button" class="btn btn-ghost btn-sm" id="kmStartBtn">Definir partida</button>
+    </div>
+    <div class="km-table-wrap"><table class="km-table" id="kmTable"></table></div>
+    <p class="hint">Km pela estrada (OpenStreetMap). "≈" quando o serviço de rotas não respondeu e a distância é em linha reta. O ponto de partida fica só neste dispositivo.</p>
+    <div class="modal-actions">
+      <span class="expenses-export-status" id="kmStatus" role="status"></span>
+      <div class="modal-actions-right">
+        <button type="button" class="btn btn-ghost" id="kmCloseBtn">Fechar</button>
+        <button type="button" class="btn btn-primary" id="kmCsvBtn" disabled>Exportar CSV</button>
       </div>
     </div>
   </div>

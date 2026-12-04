@@ -317,6 +317,54 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   await page.click('#meetingsKindSeg [data-val="visit"]');
   check("the Visitas filter hides meetings", await page.evaluate(() => !/Reunião passada|Visita técnica futura/.test(meetingsList.innerText)));
   await page.click('#meetingsKindSeg [data-val="all"]');
+  console.log("Km report");
+  // Fake routing service: 10 km per leg, so the expected km depend only on how many points are sent.
+  const osrmCalls = [];
+  await page.route(/^https:\/\/router\.project-osrm\.org\//, (r) => {
+    const pts = decodeURIComponent(new URL(r.request().url()).pathname.split("/").pop()).split(";");
+    osrmCalls.push(pts.length);
+    r.fulfill({ contentType: "application/json", body: JSON.stringify({ code: "Ok", routes: [{ distance: (pts.length - 1) * 10000, duration: 600, legs: [], geometry: { coordinates: pts.map((p) => p.split(",").map(Number)) } }] }) });
+  });
+  const month = await page.evaluate(() => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); });
+  await page.evaluate((month) => {
+    const key = "quadroTarefasOffline_v1:u1", data = JSON.parse(localStorage.getItem(key));
+    Object.assign(data.clients, {
+      kmA: { name: "Fábrica A", lat: 39.74, lng: -8.93, order: 90 },
+      kmB: { name: "Fábrica B", lat: 39.75, lng: -8.81, order: 91 },
+      kmC: { name: "Fábrica Sem Mapa", order: 92 },
+    });
+    Object.assign(data.meetings, {
+      kv1: { title: "Visita A", clientId: "kmA", date: month + "-02", visit: { order: 1, done: true } },
+      kv2: { title: "Visita B", clientId: "kmB", date: month + "-02", visit: { order: 2, done: true } },
+      kv3: { title: "Visita C", clientId: "kmC", date: month + "-02", visit: { order: 3, done: true } },
+      kv4: { title: "Visita A outra vez", clientId: "kmA", date: month + "-03", visit: { order: 1, done: true } },
+      kv5: { title: "Visita por fazer", clientId: "kmB", date: month + "-03", visit: { order: 2, done: false } },
+    });
+    localStorage.setItem(key, JSON.stringify(data));
+  }, month);
+  await open();
+  await page.evaluate(() => document.querySelector('#viewTabs [data-view="expenses"]').click());
+  await page.click("#kmReportBtn");
+  await page.waitForFunction(() => !kmCsvBtn.disabled);
+  const kmTable = () => page.evaluate(() => [...document.querySelectorAll("#kmTable tr")].map((tr) => [...tr.children].map((c) => c.textContent.trim())));
+  equal("only visits done, in plan order, km between them", (await kmTable()).slice(1).map((r) => r.slice(1)), [
+    ["Fábrica A → Fábrica B → Fábrica Sem Mapa (1 sem localização)", "10,0"], ["Fábrica A", "0,0"], ["2 dias", "10,0"],
+  ]);
+  check("names are never sent to the routing service, only coordinates", osrmCalls.length === 1 && osrmCalls[0] === 2, osrmCalls);
+  await page.evaluate(() => localStorage.setItem("quadroTarefasOffline_v1:u1:kmstart", JSON.stringify({ address: "Casa fictícia", lat: 39.7, lng: -8.9 })));
+  await page.click("#kmCloseBtn");
+  await page.click("#kmReportBtn");
+  await page.waitForFunction(() => !kmCsvBtn.disabled);
+  const withStart = await kmTable();
+  equal("with a starting point: out, through the visits and back", withStart.slice(1).map((r) => r.slice(1)), [
+    ["Fábrica A → Fábrica B → Fábrica Sem Mapa (1 sem localização)", "30,0"], ["Fábrica A", "20,0"], ["2 dias", "50,0"],
+  ]);
+  check("the starting point is shown", await page.evaluate(() => /Partida e regresso: Casa fictícia/.test(kmStartText.textContent)));
+  const [kmDl] = await Promise.all([page.waitForEvent("download"), page.click("#kmCsvBtn")]);
+  const kmCsv = require("fs").readFileSync(await kmDl.path(), "utf8").replace(/^﻿/, "").split("\r\n");
+  equal("CSV for the month", [kmDl.suggestedFilename(), kmCsv[0], kmCsv[1], kmCsv[3]],
+    [`km-${month}.csv`, "Data;Visitas;Km;Notas", `${month}-02;Fábrica A > Fábrica B > Fábrica Sem Mapa;30,0;1 sem localização`, "Total;2 dias;50,0;inclui partida e regresso"]);
+  await page.click("#kmCloseBtn");
 
   check("no page errors", pageErrors.length === 0, pageErrors);
   check("no CSP blocks", cspErrors.length === 0, cspErrors);

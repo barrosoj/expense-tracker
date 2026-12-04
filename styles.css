@@ -1104,3 +1104,13 @@ span.brief-item-text{ cursor:default; }
 .ics-btn{ align-self:flex-start; }
 .ics-field{ justify-content:flex-end; }
 @media (max-width:600px){ .search-btn span{ display:none; } }
+/* ---------- km report ---------- */
+.km-start{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:13.5px;
+  background:var(--surface-2); border-radius:var(--radius-m); padding:8px 12px; }
+.km-table-wrap{ overflow-x:auto; }
+.km-table{ width:100%; border-collapse:collapse; font-size:13.5px; }
+.km-table th, .km-table td{ text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+.km-table thead th{ font-size:12.5px; color:var(--text-muted); font-weight:600; }
+.km-table tfoot th{ border-bottom:0; font-weight:700; }
+.km-table .num{ text-align:right; white-space:nowrap; }
+.km-empty{ color:var(--text-muted); }
