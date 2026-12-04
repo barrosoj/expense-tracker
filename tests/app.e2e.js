@@ -203,6 +203,115 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
   check("PDF: after printing the app is back as it was", await page.evaluate(() => document.title === "Nuvanea" && !document.body.classList.contains("print-trial") && printReport.innerHTML === "" && !trialModalOverlay.hidden));
   await page.click("#cancelTrialBtn");
+  console.log("Trial: machine options, material in any standard, photos");
+  await page.click("#addTrialBtn");
+  const opts = (id) => page.evaluate((id) => [...document.getElementById(id).options].map((o) => o.value), id);
+  const cmds = await opts("trial_comando"), cones = await opts("trial_cone");
+  check("controls include Fagor and OSP", ["Fagor", "OSP (Okuma)"].every((x) => cmds.includes(x)), cmds);
+  check("tapers include BT50, SK50 and HSK-A100", ["BT50", "SK50 / DIN 69871", "HSK-A100"].every((x) => cones.includes(x)), cones);
+  await page.evaluate(() => ["material", "iso", "dureza", "kc"].forEach((k) => { const e = document.getElementById("trial_" + k); e.value = ""; delete e.dataset.auto; }));
+  const mat = () => page.evaluate(() => ({ iso: trial_iso.value, dureza: trial_dureza.value, kc: trial_kc.value, hint: trialMaterialHint.textContent }));
+  await page.fill("#trial_material", "AISI 316L");
+  let m = await mat();
+  equal("AISI 316L: subgroup M1, hardness and kc1 filled", [m.iso, m.dureza, m.kc], ["M1", "~180 HB", "2200"]);
+  check("the hint names the material found", /Identificado: Inox austenítico 1\.4404/.test(m.hint), m.hint);
+  await page.fill("#trial_material", "1.2379 60 HRC");
+  m = await mat();
+  equal("W.Nr. with hardness typed: hardened steel, subgroup H3", [m.iso, m.dureza, m.kc], ["H3", "60 HRC", "4000"]);
+  await page.fill("#trial_dureza", "58 HRC");
+  await page.fill("#trial_material", "EN-GJS-400-15");
+  m = await mat();
+  equal("EN nodular cast iron: subgroup K2, but a hardness typed by hand is kept", [m.iso, m.dureza, m.kc], ["K2", "58 HRC", "1300"]);
+  await page.fill("#trial_material", "1.4598");
+  equal("an unlisted W.Nr. still gives the group from its number", (await mat()).iso, "M");
+  await page.fill("#trial_material", "xyz");
+  check("an unknown name says to choose by hand", /não reconhecido/.test((await mat()).hint));
+  await page.fill("#trial_material", "Ti-6Al-4V");
+  equal("titanium: subgroup S4", (await mat()).iso, "S4");
+  await page.fill("#trial_material", "42CrMo4 380 HB");
+  equal("an alloy steel of 380 HB is P4", (await mat()).iso, "P4");
+  await page.fill("#trial_material", "17-4PH");
+  equal("a PH stainless steel is P6", (await mat()).iso, "P6");
+  const isoOpts = await page.evaluate(() => [...trial_iso.querySelectorAll("optgroup")].map((g) => g.label.charAt(0) + ":" + [...g.children].map((o) => o.value).join(",")));
+  equal("every ISO group with its subgroups, grouped", isoOpts, ["P:P,P0,P1,P2,P3,P4,P5,P6", "M:M,M1,M2,M3", "K:K,K1,K2,K3", "N:N,N1,N2,N3,N4,N5", "S:S,S1,S2,S3,S4", "H:H,H1,H2,H3,H4"]);
+  await page.selectOption("#trial_iso", "N3");
+  equal("choosing a subgroup by hand sets its kc1", await page.evaluate(() => trial_kc.value), "900");
+  await page.fill("#trial_material", "Ti 6Al4V grade 5");
+  equal("a subgroup chosen by hand is kept", (await mat()).iso, "N3");
+  await page.evaluate(() => { trial_iso.value = ""; });
+  await page.fill("#trial_material", "Ti-6Al-4V");
+  equal("and filled again once cleared", (await mat()).iso, "S4");
+  await page.selectOption("#trial_cone", "BT50");
+  await page.click('#trialOpSeg [data-val="torn"]');
+  equal("turning swaps a BT50 taper for VDI", await page.evaluate(() => trial_cone.value), "VDI 40");
+  await page.click('#trialOpSeg [data-val="fres"]');
+
+  // Photos: a 2400×1200 picture is made smaller (1600×800) and kept on the device only.
+  const idbKeys = () => page.evaluate(() => new Promise((res) => {
+    const r = indexedDB.open("quadroTarefasOfflineDocs", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("documents", { keyPath: "id" });
+    r.onsuccess = () => { const q = r.result.transaction("documents").objectStore("documents").getAllKeys(); q.onsuccess = () => { res(q.result); r.result.close(); }; };
+  }));
+  const png = Buffer.from(await page.evaluate(() => {
+    const c = document.createElement("canvas"); c.width = 2400; c.height = 1200;
+    const x = c.getContext("2d"); x.fillStyle = "#4338ca"; x.fillRect(0, 0, 2400, 1200); x.fillStyle = "#f59e0b"; x.fillRect(600, 300, 1200, 600);
+    return c.toDataURL("image/png").split(",")[1];
+  }), "base64");
+  const keysBefore = (await idbKeys()).length;
+  await page.setInputFiles("#trialPhotoInput", [{ name: "aresta.png", mimeType: "image/png", buffer: png }, { name: "apara.png", mimeType: "image/png", buffer: png }]);
+  await page.waitForFunction(() => document.querySelectorAll("#trialPhotos .trial-photo img").length === 2);
+  check("two photos shown as thumbnails", await page.evaluate(() => trialPhotoCount.textContent === "2 fotos"));
+  await page.fill("#trialPhotos .trial-photo:nth-child(1) input", "Aresta após 120 peças");
+  await page.click("#trialPhotos .trial-photo:nth-child(2) .trial-photo-del");
+  await page.waitForFunction(() => document.querySelectorAll("#trialPhotos .trial-photo").length === 1);
+  equal("a removed new photo is also removed from the device", (await idbKeys()).length, keysBefore + 1);
+  await page.fill("#trial_ref_b", "FOTO-TESTE");
+  await page.evaluate(() => {
+    document.querySelectorAll("#trialModalOverlay [required]").forEach((e) => {
+      if (String(e.value).trim()) return;
+      if (e.tagName === "SELECT") e.selectedIndex = 1; else e.value = "1";
+    });
+  });
+  await page.click("#draftTrialBtn");
+  const saved = await page.evaluate(() => {
+    const ms = JSON.parse(localStorage.getItem("quadroTarefasOffline_v1:u1")).meetings;
+    const id = Object.keys(ms).find((k) => ms[k].trial && ms[k].trial.b.ref === "FOTO-TESTE");
+    return { id, t: ms[id].trial, size: localStorage.getItem("quadroTarefasOffline_v1:u1").length };
+  });
+  equal("the trial keeps the material and the photo's name, caption and size", [saved.t.fields.material, saved.t.fields.iso, saved.t.photos.length, saved.t.photos[0].caption, saved.t.photos[0].w, saved.t.photos[0].h],
+    ["Ti-6Al-4V", "S4", 1, "Aresta após 120 peças", 1600, 800]);
+  check("the picture itself is not in the synced record", saved.size < 60000 && !JSON.stringify(saved.t).includes("data:image"), saved.size);
+  const openSaved = () => page.evaluate(() => [...document.querySelectorAll("#meetingsList .meeting-row")].find((r) => r.textContent.includes("FOTO-TESTE")).click());
+  await openSaved();
+  await page.waitForFunction(() => document.querySelectorAll("#trialPhotos .trial-photo img").length === 1);
+  equal("reopened: photo and caption are back", await page.evaluate(() => document.querySelector("#trialPhotos .trial-photo input").value), "Aresta após 120 peças");
+  await page.evaluate(() => { window.__printed = 0; window.print = () => { window.__printed++; }; });
+  await page.click("#pdfTrialBtn");
+  await page.waitForFunction(() => window.__printed === 1);
+  const pdfPhotos = await page.evaluate(() => ({
+    imgs: [...printReport.querySelectorAll(".pr-photo-grid img")].map((i) => i.complete && i.naturalWidth),
+    text: printReport.innerText, mat: /Ti-6Al-4V/.test(printReport.innerText),
+  }));
+  check("PDF: the photo is in the report, loaded, with its caption", pdfPhotos.imgs.length === 1 && pdfPhotos.imgs[0] === 1600 && /Fotos/.test(pdfPhotos.text) && /Aresta após 120 peças/.test(pdfPhotos.text) && pdfPhotos.mat, pdfPhotos);
+  await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+  await page.setInputFiles("#trialPhotoInput", [{ name: "extra.png", mimeType: "image/png", buffer: png }]);
+  await page.waitForFunction(() => document.querySelectorAll("#trialPhotos .trial-photo img").length === 2);
+  await page.click("#cancelTrialBtn");
+  await page.waitForTimeout(100);
+  equal("cancelling removes the photo added meanwhile", (await idbKeys()).length, keysBefore + 1);
+  // Another device: the record has the photo but this device does not.
+  await page.evaluate((id) => new Promise((res) => {
+    const r = indexedDB.open("quadroTarefasOfflineDocs");
+    r.onsuccess = () => { const tx = r.result.transaction("documents", "readwrite"); tx.objectStore("documents").delete(id); tx.oncomplete = () => { r.result.close(); res(); }; };
+  }), saved.t.photos[0].id);
+  await openSaved();
+  await page.waitForFunction(() => /noutro dispositivo/.test(trialPhotos.textContent));
+  check("on another device the photo is shown as kept elsewhere", true);
+  await page.click("#deleteTrialBtn");
+  await page.click("#deleteTrialBtn");
+  check("the trial with photos is deleted", await page.evaluate(() => trialModalOverlay.hidden && ![...document.querySelectorAll("#meetingsList .meeting-row")].some((r) => r.textContent.includes("FOTO-TESTE"))));
+  equal("and no photo is left on the device", (await idbKeys()).length, keysBefore);
+
   console.log("Meeting actions are tasks");
   const isoIn = (days) => page.evaluate((d) => { const x = new Date(); x.setDate(x.getDate() + d); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); }, days);
   const due = await isoIn(2);

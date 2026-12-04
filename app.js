@@ -6,7 +6,7 @@
   // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
   // update) with this newer app.js, and buttons the code expects are missing: reload once to get
   // matching files instead of running half-broken.
-  var APP_VERSION = "v66";
+  var APP_VERSION = "v67";
   var VERSION_MISMATCH = (function(){
     var meta = document.querySelector('meta[name="nuvanea-version"]');
     if (meta && meta.getAttribute("content") === APP_VERSION) return false;
@@ -2895,14 +2895,56 @@
     torn:["Desbaste exterior","Acabamento exterior","Interior","Facejamento","Ranhurar / cortar"],
     fur:["Furação","Furação profunda","Alargamento"]
   };
-  var TRIAL_KC = { P:2000, M:2300, K:1200, N:800, S:2600, H:3500 }; // kc1 reference, N/mm²
-  // Sections under the general data. Field: [id, label, required, type, unit or options]
+  // ISO material groups (ISO 513) with the subgroups used in tool catalogues (Kennametal): the
+  // letter alone means "no subgroup" and is still accepted (trials saved before keep it).
+  // [value, text, main group]
+  var TRIAL_ISO = [
+    ["P","P · Aço (sem subgrupo)","P"],
+    ["P0","P0 · Aço de baixo carbono, apara longa (< 0,25 % C)","P"],
+    ["P1","P1 · Aço de corte fácil, apara curta","P"],
+    ["P2","P2 · Aço carbono médio / alto (> 0,25 % C)","P"],
+    ["P3","P3 · Aço ligado e de ferramenta (< 330 HB)","P"],
+    ["P4","P4 · Aço ligado e de ferramenta (340–450 HB)","P"],
+    ["P5","P5 · Inox ferrítico, martensítico e PH (< 330 HB)","P"],
+    ["P6","P6 · Inox ferrítico, martensítico e PH (340–450 HB)","P"],
+    ["M","M · Inox (sem subgrupo)","M"],
+    ["M1","M1 · Inox austenítico (130–200 HB)","M"],
+    ["M2","M2 · Inox austenítico de alta resistência e inox fundido (150–230 HB)","M"],
+    ["M3","M3 · Inox duplex (135–275 HB)","M"],
+    ["K","K · Ferro fundido (sem subgrupo)","K"],
+    ["K1","K1 · Ferro fundido cinzento","K"],
+    ["K2","K2 · Ferro fundido nodular e vermicular (< 600 MPa)","K"],
+    ["K3","K3 · Ferro fundido nodular de alta resistência e ADI (> 600 MPa)","K"],
+    ["N","N · Não ferrosos (sem subgrupo)","N"],
+    ["N1","N1 · Alumínio forjado / laminado","N"],
+    ["N2","N2 · Alumínio fundido (< 12,2 % Si)","N"],
+    ["N3","N3 · Alumínio de alto silício (> 12,2 % Si)","N"],
+    ["N4","N4 · Ligas de cobre (latão, bronze, cobre)","N"],
+    ["N5","N5 · Plásticos e compósitos","N"],
+    ["S","S · Superligas / titânio (sem subgrupo)","S"],
+    ["S1","S1 · Superligas de ferro","S"],
+    ["S2","S2 · Superligas de cobalto","S"],
+    ["S3","S3 · Superligas de níquel","S"],
+    ["S4","S4 · Titânio e ligas de titânio","S"],
+    ["H","H · Material endurecido (sem subgrupo)","H"],
+    ["H1","H1 · Endurecido 44–48 HRC","H"],
+    ["H2","H2 · Endurecido 48–55 HRC","H"],
+    ["H3","H3 · Endurecido 56–60 HRC","H"],
+    ["H4","H4 · Endurecido > 60 HRC e ferro fundido coquilhado","H"]
+  ];
+  // kc1 reference (N/mm²) for each group and subgroup; always editable in the form.
+  var TRIAL_KC = { P:2000, P0:1500, P1:1600, P2:1800, P3:2000, P4:2300, P5:1900, P6:2300,
+    M:2300, M1:2200, M2:2400, M3:2500, K:1200, K1:1100, K2:1300, K3:1500,
+    N:800, N1:700, N2:800, N3:900, N4:900, N5:300, S:2600, S1:2400, S2:2700, S3:2800, S4:1600,
+    H:3500, H1:3000, H2:3500, H3:4000, H4:4500 };
+  function trialKc(iso){ return TRIAL_KC[iso] || TRIAL_KC[String(iso || "").charAt(0)]; }
+  // Sections under the general data. Field: [id, label, required, type, unit, options or placeholder]
   var TRIAL_SECTIONS = [
     ["Máquina", [
       ["maquina","Tipo de máquina",1,"select",["Centro de maquinação 3 eixos","Centro de maquinação 5 eixos","Torno CNC","Torno multitarefas","Torno automático (suíço)","Fresadora convencional","Furadora / roscadora"]],
       ["modelo","Marca e modelo",0,"text"],
-      ["comando","Comando",0,"select",["Fanuc","Siemens","Heidenhain","Mazatrol","Outro"]],
-      ["cone","Cone / fixação",1,"select",["BT40","SK40 / DIN 69871","HSK-A63","CAT40","Capto C6","VDI 40","Outro"]],
+      ["comando","Comando",0,"select",["Fanuc","Siemens","Heidenhain","Mazatrol","Fagor","OSP (Okuma)","Outro"]],
+      ["cone","Cone / fixação",1,"select",["BT40","BT50","SK40 / DIN 69871","SK50 / DIN 69871","HSK-A63","HSK-A100","CAT40","Capto C6","VDI 40","Outro"]],
       ["smax","Rotação máxima",1,"number","rpm"],
       ["pmax","Potência do spindle",1,"number","kW"],
       ["estab","Estabilidade da fixação",1,"select",["Boa","Média","Fraca (vibração)"]]
@@ -2914,8 +2956,8 @@
       ["conc","Concentração",0,"number","%"]
     ]],
     ["Material da peça", [
-      ["material","Designação",1,"text"],
-      ["iso","Grupo ISO",1,"select",[["P","P · Aço"],["M","M · Inox"],["K","K · Ferro fundido"],["N","N · Alumínio / não ferrosos"],["S","S · Superligas / titânio"],["H","H · Aço temperado"]]],
+      ["material","Designação",1,"text","Qualquer norma: 1.2738, C45, AISI 316L, GGG40, 7075…"],
+      ["iso","Grupo ISO",1,"select",TRIAL_ISO],
       ["dureza","Dureza",1,"text"],
       ["kc","kc1 (editável)",0,"number","N/mm²"]
     ]]
@@ -2953,12 +2995,18 @@
       (f[3] === "number" && f[4] ? ' <span class="hint-inline">' + escapeHtml(f[4]) + "</span>" : "") + "</label>";
     var input;
     if (f[3] === "select"){
+      var group = null, groups = { P:"P · Aço", M:"M · Inox", K:"K · Ferro fundido", N:"N · Não ferrosos", S:"S · Superligas e titânio", H:"H · Materiais endurecidos" };
       input = '<select id="' + id + '"' + (f[2] ? " required" : "") + '><option value="">Escolher…</option>' + f[4].map(function(o){
-        var val = Array.isArray(o) ? o[0] : o, text = Array.isArray(o) ? o[1] : o;
-        return '<option value="' + escapeHtml(val) + '"' + (val === v ? " selected" : "") + ">" + escapeHtml(text) + "</option>";
-      }).join("") + "</select>";
+        var val = Array.isArray(o) ? o[0] : o, text = Array.isArray(o) ? o[1] : o, head = "";
+        if (Array.isArray(o) && o[2] && o[2] !== group){
+          head = (group ? "</optgroup>" : "") + '<optgroup label="' + escapeHtml(groups[o[2]] || o[2]) + '">';
+          group = o[2];
+        }
+        return head + '<option value="' + escapeHtml(val) + '"' + (val === v ? " selected" : "") + ">" + escapeHtml(text) + "</option>";
+      }).join("") + (group ? "</optgroup>" : "") + "</select>";
     } else {
-      input = '<input id="' + id + '" type="' + (f[3] === "number" ? "text\" inputmode=\"decimal" : "text") + '"' + (f[2] ? " required" : "") + ' value="' + escapeHtml(v) + '" />';
+      input = '<input id="' + id + '" type="' + (f[3] === "number" ? "text\" inputmode=\"decimal" : "text") + '"' + (f[2] ? " required" : "") + ' value="' + escapeHtml(v) + '"' +
+        (f[3] === "text" && f[4] ? ' placeholder="' + escapeHtml(f[4]) + '" autocomplete="off"' : "") + " />";
     }
     return '<div class="field">' + label + input + "</div>";
   }
@@ -2970,6 +3018,8 @@
       return '<fieldset class="trial-section"><legend>' + escapeHtml(sec[0]) + '</legend><div class="trial-grid">' +
         sec[1].map(function(f){ return trialFieldHtml(f, vals[f[0]]); }).join("") + "</div></fieldset>";
     }).join("");
+    var mat = trialEl("material");
+    if (mat) mat.parentNode.insertAdjacentHTML("beforeend", '<span class="trial-mat-hint" id="trialMaterialHint" role="status"></span>');
     document.getElementById("trialResultFields").innerHTML = TRIAL_RESULT.map(function(f){ return trialFieldHtml(f, vals[f[0]]); }).join("");
     renderTrialRows(t.a || {}, t.b || {});
   }
@@ -3000,7 +3050,7 @@
 
   // Speed, feed, removal rate, estimated power and tool cost per part for one side ("a" | "b").
   function calcTrialSide(s){
-    var kc = trialNum("kc") || TRIAL_KC[trialStr("iso")] || NaN;
+    var kc = trialNum("kc") || trialKc(trialStr("iso")) || NaN;
     var vc = trialNum("vc_" + s), D = trialOp === "torn" ? trialNum("dp_" + s) : trialNum("d_" + s);
     var S = 1000 * vc / (Math.PI * D), F, Q, P;
     if (trialOp === "fres"){
@@ -3083,6 +3133,7 @@
     var c = calcTrial();
     function round(x, d){ return isFinite(x) ? Math.round(x * Math.pow(10, d)) / Math.pow(10, d) : null; }
     return { op:trialOp, fields:fields, a:a, b:b,
+      photos:trialPhotos.map(function(p){ return { id:p.id, name:p.name, caption:p.caption || "", w:p.w, h:p.h, addedAt:p.addedAt }; }),
       calc:{ sA:round(c.a.S, 0), sB:round(c.b.S, 0), fA:round(c.a.F, 0), fB:round(c.b.F, 0), gain:round(c.gain, 1) } };
   }
 
@@ -3103,6 +3154,7 @@
       var e = trialEl(f[0]);
       if (e && !String(e.value).trim() && prev[f[0]]) e.value = prev[f[0]];
     }); });
+    applyMaterial();
     calcTrial();
   }
 
@@ -3149,10 +3201,21 @@
       (document.getElementById("trialMsgs").innerHTML ? "<ul class=\"pr-msgs\">" + document.getElementById("trialMsgs").innerHTML + "</ul>" : ""));
     h += section("Resultado do ensaio", pairs(TRIAL_RESULT.map(function(x){ return [x[1] + (x[3] === "number" && x[4] ? " (" + x[4] + ")" : ""), trialOptionText(x, f[x[0]])]; })) +
       (f.notas ? "<h3>Notas</h3><p class=\"pr-notes\">" + escapeHtml(f.notas) + "</p>" : ""));
-    h += "<footer class=\"pr-foot\">Valores S, F, remoção e potência calculados a partir dos dados registados (kc1 " + esc(trialStr("kc") || TRIAL_KC[f.iso]) + " N/mm²). Gerado com Nuvanea a " + formatDateShort(todayStr()) + ".</footer>";
+    if (trialPhotos.length){
+      h += "<section class=\"pr-section pr-photos\"><h2>Fotos</h2><div class=\"pr-photo-grid\">" + trialPhotos.map(function(p){
+        var url = trialPhotoUrls[p.id];
+        return "<figure>" + (url ? "<img src=\"" + url + "\" alt=\"\" />" : "<div class=\"pr-photo-missing\">Foto guardada noutro dispositivo</div>") +
+          (p.caption ? "<figcaption>" + escapeHtml(p.caption) + "</figcaption>" : "") + "</figure>";
+      }).join("") + "</div></section>";
+    }
+    h += "<footer class=\"pr-foot\">Valores S, F, remoção e potência calculados a partir dos dados registados (kc1 " + esc(trialStr("kc") || trialKc(f.iso)) + " N/mm²). Gerado com Nuvanea a " + formatDateShort(todayStr()) + ".</footer>";
     return { html:h, title:"Ensaio " + (client ? client.name + " " : "") + (validIso(date) ? date : "") + (t.b.ref ? " " + t.b.ref : "") };
   }
   function printTrialReport(){
+    // The photos are read from this device's storage first, so they are all in the report.
+    Promise.all(trialPhotos.map(trialPhotoUrl)).then(printTrialReportNow);
+  }
+  function printTrialReportNow(){
     var r = buildTrialReport(), box = document.getElementById("printReport"), oldTitle = document.title;
     box.innerHTML = r.html;
     document.body.classList.add("print-trial");
@@ -3164,10 +3227,265 @@
       window.removeEventListener("afterprint", done);
     }
     window.addEventListener("afterprint", done);
-    // The logo must be loaded before the print snapshot is taken.
-    var img = box.querySelector("img");
+    // The logo and the photos must be loaded before the print snapshot is taken.
+    var waiting = Array.prototype.filter.call(box.querySelectorAll("img"), function(i){ return !i.complete; });
+    var left = waiting.length;
     function go(){ window.print(); }
-    if (img && !img.complete){ img.onload = img.onerror = go; } else go();
+    if (!left) go();
+    waiting.forEach(function(i){ i.onload = i.onerror = function(){ if (--left === 0) go(); }; });
+  }
+
+  // ---------- workpiece material: any standard -> ISO group and hardness ----------
+  // A list of common workshop materials with their names in the usual standards (W.Nr., DIN/EN,
+  // AISI/SAE, JIS, UNS, trade names). When nothing in the list matches, the number pattern of the
+  // standard still tells the group (1.4xxx inox, EN-GJL cast iron, 3.7xxx titanium...). A hardness
+  // typed with the name ("52 HRC") wins, and from 45 HRC up the group is H. Everything stays
+  // editable: only the fields still empty, or filled by this, are changed.
+  var MATERIALS = [
+    // [aliases, description, ISO subgroup, typical hardness]
+    [["1.0503","C45","C45E","CK45","1045","S45C","G10450"], "Aço carbono C45 (1.0503 / AISI 1045)", "P2", "~200 HB"],
+    [["1.1191","C45E"], "Aço carbono C45E (1.1191)", "P2", "~200 HB"],
+    [["1.1730","C45U"], "Aço de ferramenta C45U (1.1730)", "P2", "~190 HB"],
+    [["1.0038","S235","S235JR","ST37","ST372","A36","SS400"], "Aço de construção S235 (1.0038)", "P0", "~130 HB"],
+    [["1.0570","S355","S355J2","ST52","ST523"], "Aço de construção S355 (1.0570)", "P0", "~160 HB"],
+    [["1.0718","11SMNPB30","12L14","SUM24L"], "Aço de corte fácil 11SMnPb30 (1.0718)", "P1", "~150 HB"],
+    [["1.0715","11SMN30","1215"], "Aço de corte fácil 11SMn30 (1.0715)", "P1", "~150 HB"],
+    [["1.7131","16MNCR5","5115"], "Aço de cementação 16MnCr5 (1.7131)", "P3", "~180 HB"],
+    [["1.7225","42CRMO4","4140","4142","SCM440"], "Aço bonificado 42CrMo4 (1.7225 / AISI 4140)", "P3", "~280 HB"],
+    [["1.6582","34CRNIMO6","4340","SNCM439"], "Aço bonificado 34CrNiMo6 (1.6582 / AISI 4340)", "P3", "~300 HB"],
+    [["1.6523","20NICRMO2","8620"], "Aço de cementação 20NiCrMo2-2 (1.6523 / AISI 8620)", "P3", "~180 HB"],
+    [["1.3505","100CR6","52100","SUJ2"], "Aço de rolamentos 100Cr6 (1.3505)", "P3", "~210 HB (recozido)"],
+    [["1.2311","40CRMNMO7","P20"], "Aço para moldes 1.2311 (P20)", "P3", "28–32 HRC"],
+    [["1.2312","40CRMNMOS86"], "Aço para moldes 1.2312 (P20+S)", "P3", "28–32 HRC"],
+    [["1.2738","40CRMNNIMO864","P20NI","718H"], "Aço para moldes 1.2738 (P20+Ni)", "P3", "30–34 HRC"],
+    [["1.2343","X38CRMOV51","H11","SKD6"], "Aço de trabalho a quente 1.2343 (H11)", "P3", "~230 HB (recozido)"],
+    [["1.2344","X40CRMOV51","H13","SKD61"], "Aço de trabalho a quente 1.2344 (H13)", "P3", "~230 HB (recozido)"],
+    [["1.2379","X153CRMOV12","X155CRVMO121","D2","SKD11"], "Aço de trabalho a frio 1.2379 (D2)", "P3", "~240 HB (recozido)"],
+    [["1.2842","90MNCRV8","O2"], "Aço de trabalho a frio 1.2842 (O2)", "P3", "~220 HB (recozido)"],
+    [["1.2510","100MNCRW4","O1","SKS3"], "Aço de trabalho a frio 1.2510 (O1)", "P3", "~220 HB (recozido)"],
+    [["1.3343","HS652","M2","SKH51"], "Aço rápido 1.3343 (M2)", "P3", "~250 HB (recozido)"],
+    [["1.2083","X42CR13","420MOD"], "Aço inox para moldes 1.2083", "P5", "~200 HB"],
+    [["HARDOX400"], "Hardox 400", "P4", "~400 HB"],
+    [["HARDOX450"], "Hardox 450", "P4", "~450 HB"],
+    [["HARDOX500"], "Hardox 500", "H2", "~500 HB"],
+    [["1.4301","X5CRNI1810","304","S30400","SUS304"], "Inox austenítico 1.4301 (AISI 304)", "M1", "~180 HB"],
+    [["1.4307","X2CRNI189","304L","S30403","SUS304L"], "Inox austenítico 1.4307 (AISI 304L)", "M1", "~180 HB"],
+    [["1.4305","X8CRNIS189","303","S30300","SUS303"], "Inox austenítico de corte fácil 1.4305 (AISI 303)", "M1", "~190 HB"],
+    [["1.4401","X5CRNIMO17122","316","S31600","SUS316"], "Inox austenítico 1.4401 (AISI 316)", "M1", "~180 HB"],
+    [["1.4404","X2CRNIMO17122","316L","S31603","SUS316L"], "Inox austenítico 1.4404 (AISI 316L)", "M1", "~180 HB"],
+    [["1.4571","X6CRNIMOTI17122","316TI","S31635"], "Inox austenítico 1.4571 (AISI 316Ti)", "M1", "~190 HB"],
+    [["1.4541","X6CRNITI1810","321","S32100"], "Inox austenítico 1.4541 (AISI 321)", "M1", "~180 HB"],
+    [["1.4462","X2CRNIMON2253","2205","S32205","S31803","DUPLEX"], "Inox duplex 1.4462 (2205)", "M3", "~270 HB"],
+    [["1.4410","X2CRNIMON2574","2507","S32750","SUPERDUPLEX"], "Inox super duplex 1.4410 (2507)", "M3", "~290 HB"],
+    [["1.4021","X20CR13","420","S42000"], "Inox martensítico 1.4021 (AISI 420)", "P5", "~220 HB"],
+    [["1.4057","X17CRNI162","431","S43100"], "Inox martensítico 1.4057 (AISI 431)", "P5", "~280 HB"],
+    [["1.4542","X5CRNICUNB164","174PH","630","S17400"], "Inox endurecível 1.4542 (17-4PH)", "P6", "~350 HB"],
+    [["1.4016","X6CR17","430","S43000"], "Inox ferrítico 1.4016 (AISI 430)", "P5", "~170 HB"],
+    [["ENGJL200","GG20","FC200","0.6020"], "Ferro fundido cinzento EN-GJL-200 (GG20)", "K1", "~180 HB"],
+    [["ENGJL250","GG25","FC250","0.6025","CLASS40"], "Ferro fundido cinzento EN-GJL-250 (GG25)", "K1", "~200 HB"],
+    [["ENGJL300","GG30","FC300","0.6030"], "Ferro fundido cinzento EN-GJL-300 (GG30)", "K1", "~220 HB"],
+    [["ENGJS40015","ENGJS400","GGG40","FCD400","0.7040","604018"], "Ferro fundido nodular EN-GJS-400-15 (GGG40)", "K2", "~170 HB"],
+    [["ENGJS5007","ENGJS500","GGG50","FCD500","0.7050","805506"], "Ferro fundido nodular EN-GJS-500-7 (GGG50)", "K2", "~200 HB"],
+    [["ENGJS6003","ENGJS600","GGG60","FCD600","0.7060"], "Ferro fundido nodular EN-GJS-600-3 (GGG60)", "K3", "~240 HB"],
+    [["ENGJS7002","ENGJS700","GGG70","FCD700","0.7070"], "Ferro fundido nodular EN-GJS-700-2 (GGG70)", "K3", "~260 HB"],
+    [["ENGJV450","GJV450","CGI"], "Ferro fundido vermicular EN-GJV-450 (CGI)", "K2", "~220 HB"],
+    [["ENAW6082","AW6082","6082","ALSI1MGMN","ALMGSI1","3.2315"], "Alumínio EN AW-6082 (AlSi1MgMn)", "N1", "~95 HB"],
+    [["ENAW6061","AW6061","6061","ALMG1SICU","3.3214"], "Alumínio EN AW-6061", "N1", "~95 HB"],
+    [["ENAW6060","AW6060","6060","ALMGSI","3.3206"], "Alumínio EN AW-6060", "N1", "~70 HB"],
+    [["ENAW7075","AW7075","7075","ALZN5.5MGCU","ALZNMGCU1.5","3.4365","ERGAL"], "Alumínio EN AW-7075 (AlZn5,5MgCu)", "N1", "~150 HB"],
+    [["ENAW5083","AW5083","5083","ALMG4.5MN","3.3547"], "Alumínio EN AW-5083 (AlMg4,5Mn)", "N1", "~75 HB"],
+    [["ENAW2017","AW2017","2017","ALCU4MGSI","3.1325"], "Alumínio EN AW-2017 (AlCu4MgSi)", "N1", "~110 HB"],
+    [["ENAW2024","AW2024","2024","ALCU4MG1","3.1355"], "Alumínio EN AW-2024 (AlCu4Mg1)", "N1", "~120 HB"],
+    [["ENAC42100","ENAC42000","ALSI7MG","ALSI7MG0.3","A356"], "Alumínio fundido AlSi7Mg (EN AC-42100)", "N2", "~80 HB"],
+    [["ENAC43400","ALSI10MG","ALSI10MGFE"], "Alumínio fundido AlSi10Mg (EN AC-43400)", "N2", "~75 HB"],
+    [["ENAC44100","ALSI12"], "Alumínio fundido AlSi12 (EN AC-44100)", "N2", "~60 HB"],
+    [["ENAC46000","ALSI9CU3","ALSI9CU3FE","A380","ADC12"], "Alumínio fundido AlSi9Cu3 (EN AC-46000)", "N2", "~85 HB"],
+    [["CW614N","CUZN39PB3","2.0401","C38500"], "Latão CuZn39Pb3 (CW614N)", "N4", "~100 HB"],
+    [["CW617N","CUZN40PB2","2.0402"], "Latão CuZn40Pb2 (CW617N)", "N4", "~100 HB"],
+    [["CW004A","CUETP","2.0065","C11000"], "Cobre Cu-ETP (CW004A)", "N4", "~50 HB"],
+    [["CW453K","CUSN8","2.1030"], "Bronze CuSn8 (CW453K)", "N4", "~120 HB"],
+    [["CW307G","CUAL10NI5FE4","2.0966"], "Bronze de alumínio CuAl10Ni5Fe4 (CW307G)", "N4", "~200 HB"],
+    [["POM","DELRIN"], "Plástico POM", "N5", "—"],
+    [["PEEK"], "Plástico PEEK", "N5", "—"],
+    [["3.7165","TI6AL4V","TIAL6V4","GRADE5","GR5","R56400"], "Titânio Ti6Al4V (3.7165 / grau 5)", "S4", "~330 HB"],
+    [["3.7035","GRADE2","GR2","R50400"], "Titânio grau 2 (3.7035)", "S4", "~160 HB"],
+    [["2.4668","INCONEL718","IN718","ALLOY718","NICR19FE19NB5MO3","N07718"], "Inconel 718 (2.4668)", "S3", "~40 HRC (envelhecido)"],
+    [["2.4856","INCONEL625","IN625","ALLOY625","NICR22MO9NB","N06625"], "Inconel 625 (2.4856)", "S3", "~220 HB"],
+    [["2.4816","INCONEL600","ALLOY600","N06600"], "Inconel 600 (2.4816)", "S3", "~180 HB"],
+    [["2.4819","HASTELLOYC276","C276","N10276"], "Hastelloy C-276 (2.4819)", "S3", "~210 HB"],
+    [["2.4952","NIMONIC80A","N07080"], "Nimonic 80A (2.4952)", "S3", "~300 HB"],
+    [["2.4654","WASPALOY","N07001"], "Waspaloy (2.4654)", "S3", "~350 HB"],
+    [["2.4360","MONEL400","N04400"], "Monel 400 (2.4360)", "S3", "~150 HB"],
+    [["STELLITE6","STELLITE"], "Stellite (liga de cobalto)", "S2", "~40 HRC"]
+  ];
+  // When the name is not in the list: the pattern of the standard. [regex on one word, description, group]
+  var MATERIAL_PATTERNS = [
+    [/^1\.4\d{3}$/, "Aço inoxidável (W.Nr. 1.4xxx)", "M"],
+    [/^INOX/, "Aço inoxidável", "M"],
+    [/^(X\d+CR\w*NI|SUS\d)/, "Aço inoxidável", "M"],
+    [/^3\d{2}L?$/, "Inox austenítico (AISI série 300)", "M1"],
+    [/^4[1-4]\d$/, "Inox ferrítico / martensítico (AISI série 400)", "P5"],
+    [/^1\.[0-1]\d{3}$/, "Aço carbono (W.Nr. 1.0xxx / 1.1xxx)", "P2"],
+    [/^1\.[23]\d{3}$/, "Aço de ferramenta (W.Nr. 1.2xxx / 1.3xxx)", "P3"],
+    [/^1\.[5-8]\d{3}$/, "Aço ligado (W.Nr. 1.5xxx–1.8xxx)", "P3"],
+    [/^(10|11|12|13|15|41|43|51|52|61|86|87|92|93)\d{2}$/, "Aço carbono / ligado (AISI/SAE)", "P"],
+    [/^(C\d{2}|S\d{3}|\d{2}(CR|MN|NI|MO|CRMO|NICR|CRNI)\w*|X\d{2,3}CR\w*)$/, "Aço (designação EN)", "P"],
+    [/^(EN)?GJV/, "Ferro fundido vermicular", "K2"],
+    [/^(EN)?GJL|^GG\d|^FC\d|^0\.6\d{3}$/, "Ferro fundido cinzento", "K1"],
+    [/^(EN)?GJ[SM]|^GGG\d|^FCD\d|^0\.[78]\d{3}$/, "Ferro fundido nodular / maleável", "K2"],
+    [/^(EN)?AW\d{4}$/, "Alumínio forjado (EN AW)", "N1"],
+    [/^(EN)?AC\d{5}$|^ALSI\d/, "Alumínio fundido", "N2"],
+    [/^AL(?!LOY)[A-Z0-9.]*$|^3\.[0-4]\d{3}$/, "Alumínio / liga de alumínio", "N"],
+    [/^CW\d{3}[A-Z]$|^CC\d{3}[A-Z]$|^CU[A-Z0-9.]+$|^2\.[01]\d{3}$|^LAT[AÃ]O$|^BRONZE$|^COBRE$/, "Cobre / latão / bronze", "N4"],
+    [/^3\.7\d{3}$|^TI(\d|TAN|AL|GR)|^TIT[AÂ]NIO$/, "Titânio / liga de titânio", "S4"],
+    [/^2\.4\d{3}$|^(INCONEL|HASTELLOY|NIMONIC|WASPALOY|MONEL|INCOLOY|RENE)\w*$|^N0\d{4}$/, "Superliga de níquel", "S3"],
+    [/^FERRO$|^FUNDI[CÇ][AÃ]O$/, "Ferro fundido", "K"],
+    [/^ALUM[IÍ]NIO$/, "Alumínio", "N"],
+    [/^A[CÇ]O$/, "Aço", "P"]
+  ];
+  function materialNorm(s){ return String(s).toUpperCase().replace(/[‐-―−]/g, "-").replace(/(\w)-(?=\w)/g, "$1").replace(/[\s,;/()+_]+/g, " ").trim(); }
+  // Returns { label, iso, dureza, known } or null.
+  function identifyMaterial(text){
+    var norm = materialNorm(text || "");
+    if (norm.length < 2) return null;
+    // The hardness numbers are not part of the name.
+    text = String(text).replace(/\d+(?:[.,]\d+)?\s*(HRC|HB|HV)\b/gi, " ");
+    // Words with hyphens joined (EN-GJS-400-15) and split (7075-T6), each up to three in a row.
+    function wordsOf(s){ return s.split(" ").map(function(w){ return w.replace(/^(W\.?NR\.?|WNR)(?=\d)/, ""); }).filter(Boolean); }
+    var words = wordsOf(materialNorm(text)).concat(wordsOf(materialNorm(String(text).replace(/[-‐-―−]/g, " "))));
+    var cands = {};
+    [wordsOf(materialNorm(text)), wordsOf(materialNorm(String(text).replace(/[-‐-―−]/g, " ")))].forEach(function(list){
+      for (var i = 0; i < list.length; i++){
+        var w = "";
+        for (var j = i; j < Math.min(list.length, i + 3); j++){ w += list[j]; cands[w] = 1; }
+      }
+    });
+    var best = null, bestLen = 0;
+    MATERIALS.forEach(function(m){
+      m[0].forEach(function(a){ if (cands[a] && a.length > bestLen){ best = m; bestLen = a.length; } });
+    });
+    var r = best ? { label:best[1], iso:best[2], dureza:best[3], known:true } : null;
+    if (!r){
+      // In the order of the patterns, so "aço inox" is inox and not plain steel.
+      MATERIAL_PATTERNS.some(function(p){
+        if (!words.some(function(w){ return p[0].test(w); })) return false;
+        r = { label:p[1], iso:p[2], dureza:"", known:false };
+        return true;
+      });
+    }
+    // Hardness written with the name wins. From 44 HRC (or "temperado") steel is H, in the
+    // subgroup of its hardness; 340–450 HB moves P3/P5 to P4/P6.
+    var hrc = norm.match(/(\d{2})(?:[.,]\d)?\s*HRC/), hb = norm.match(/(\d{2,3})\s*HB/);
+    var hard = hrc ? +hrc[1] : NaN;
+    if (hrc || hb){
+      r = r || { label:"Material", iso:"", dureza:"", known:false };
+      r.dureza = hrc ? hrc[1] + " HRC" : hb[1] + " HB";
+    }
+    var hbv = hb ? +hb[1] : hrc && hard >= 20 ? hard * 10 - 15 : NaN; // HRC to HB, close enough to choose a subgroup
+    var main = r ? r.iso.charAt(0) : "";
+    if (r && (hard >= 44 || hbv >= 460 || /TEMPERAD/.test(norm)) && (main === "P" || main === "" || main === "M" && /TEMPERAD/.test(norm))){
+      r.iso = hard >= 61 ? "H4" : hard >= 56 ? "H3" : hard >= 48 || hbv >= 480 ? "H2" : hard >= 44 || hbv >= 460 ? "H1" : "H";
+      r.label += " · temperado";
+      if (!hrc && !hb) r.dureza = ""; // the list's hardness is for the soft state
+    } else if (r && hbv >= 340 && (r.iso === "P3" || r.iso === "P5")){
+      r.iso = r.iso === "P3" ? "P4" : "P6";
+    }
+    return r && r.iso ? r : null;
+  }
+  // Fills group, hardness and kc1 from the designation, but only fields that are empty or were
+  // filled automatically before (data-auto), so a value chosen by hand is never overwritten.
+  function applyMaterial(){
+    var hint = document.getElementById("trialMaterialHint");
+    if (!hint) return;
+    var text = trialStr("material"), r = identifyMaterial(text);
+    function put(id, v){
+      var el = trialEl(id);
+      if (!el || !v || (el.value && el.dataset.auto !== "1")) return;
+      el.value = v; el.dataset.auto = "1"; el.classList.remove("is-invalid");
+    }
+    if (r){
+      put("iso", r.iso);
+      put("dureza", r.dureza);
+      if (trialStr("iso") === r.iso) put("kc", String(trialKc(r.iso)));
+      hint.textContent = (r.known ? "Identificado: " : "Pela norma: ") + r.label + " → grupo " + r.iso + (r.dureza ? ", " + r.dureza : "");
+      hint.classList.remove("is-unknown");
+    } else {
+      hint.textContent = text.length >= 3 ? "Material não reconhecido: escolhe o grupo ISO e a dureza." : "";
+      hint.classList.toggle("is-unknown", text.length >= 3);
+    }
+  }
+
+  // ---------- trial photos ----------
+  // Photos are made smaller on the device (longest side 1600 px, JPEG) and kept in this device's
+  // storage, like the documents of a project; the trial keeps only their names and captions.
+  // On another device the report says where the photo is.
+  var TRIAL_PHOTO_MAX = 1600;
+  var trialPhotos = [], trialPhotosAdded = [], trialPhotosRemoved = [], trialPhotoUrls = {};
+  function shrinkPhoto(file){
+    return new Promise(function(resolve, reject){
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function(){
+        var k = Math.min(1, TRIAL_PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+        var w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+        var cv = document.createElement("canvas");
+        cv.width = w; cv.height = h;
+        var ctx = cv.getContext("2d");
+        ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        cv.toBlob(function(b){ b ? resolve({ blob:b, w:w, h:h }) : reject(new Error("toBlob")); }, "image/jpeg", 0.82);
+      };
+      img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error("Imagem inválida")); };
+      img.src = url;
+    });
+  }
+  function trialPhotoUrl(p){
+    if (trialPhotoUrls[p.id] !== undefined) return Promise.resolve(trialPhotoUrls[p.id]);
+    return idbGet(p.id).then(function(rec){
+      return (trialPhotoUrls[p.id] = rec && rec.blob ? URL.createObjectURL(rec.blob) : null);
+    }, function(){ return (trialPhotoUrls[p.id] = null); });
+  }
+  function renderTrialPhotos(){
+    var box = document.getElementById("trialPhotos");
+    box.innerHTML = trialPhotos.map(function(p, i){
+      return '<figure class="trial-photo" data-id="' + escapeHtml(p.id) + '"><div class="trial-photo-img"><span>A carregar…</span></div>' +
+        '<input type="text" maxlength="120" placeholder="Legenda" aria-label="Legenda da foto ' + (i + 1) + '" value="' + escapeHtml(p.caption || "") + '" />' +
+        '<button type="button" class="trial-photo-del" aria-label="Remover foto ' + (i + 1) + '" title="Remover">×</button></figure>';
+    }).join("");
+    trialPhotos.forEach(function(p){
+      trialPhotoUrl(p).then(function(url){
+        var fig = box.querySelector('[data-id="' + p.id + '"] .trial-photo-img');
+        if (!fig) return;
+        fig.innerHTML = url ? '<img src="' + url + '" alt="' + escapeHtml(p.caption || p.name || "Foto do ensaio") + '" />'
+          : "<span>Foto guardada noutro dispositivo</span>";
+      });
+    });
+    document.getElementById("trialPhotoCount").textContent = trialPhotos.length ? trialPhotos.length + " foto" + (trialPhotos.length > 1 ? "s" : "") : "";
+  }
+  function addTrialPhotos(fileList){
+    var status = document.getElementById("trialPhotoStatus");
+    var files = Array.prototype.filter.call(fileList || [], function(f){ return /^image\//.test(f.type); });
+    if (!files.length) return Promise.resolve();
+    status.textContent = "A preparar " + files.length + " foto" + (files.length > 1 ? "s" : "") + "…";
+    return files.reduce(function(chain, file){
+      return chain.then(function(){
+        return shrinkPhoto(file).then(function(s){
+          var id = genId();
+          return idbPut({ id:id, name:file.name, contentType:"image/jpeg", sizeBytes:s.blob.size, blob:s.blob }).then(function(){
+            trialPhotos.push({ id:id, name:file.name, caption:"", w:s.w, h:s.h, addedAt:Date.now() });
+            trialPhotosAdded.push(id);
+            trialPhotoUrls[id] = URL.createObjectURL(s.blob);
+          });
+        }).catch(function(err){ console.error("photo", err); status.textContent = "Não foi possível juntar «" + file.name + "»."; });
+      });
+    }, Promise.resolve()).then(function(){
+      if (/^A preparar/.test(status.textContent)) status.textContent = "";
+      renderTrialPhotos();
+    });
+  }
+  function releaseTrialPhotoUrls(){
+    Object.keys(trialPhotoUrls).forEach(function(id){ if (trialPhotoUrls[id]) URL.revokeObjectURL(trialPhotoUrls[id]); });
+    trialPhotoUrls = {};
   }
 
   function openTrialModal(id, presetDate){
@@ -3185,14 +3503,24 @@
     document.getElementById("trialCmpBody").innerHTML = "";
     trialRowCache = {};
     renderTrialForm(t);
-    if (!trialStr("kc") && trialStr("iso")) trialEl("kc").value = TRIAL_KC[trialStr("iso")];
+    if (!trialStr("kc") && trialStr("iso")) trialEl("kc").value = trialKc(trialStr("iso"));
+    applyMaterial();
+    releaseTrialPhotoUrls();
+    trialPhotos = (t.photos || []).map(function(p){ return Object.assign({}, p); });
+    trialPhotosAdded = []; trialPhotosRemoved = [];
+    document.getElementById("trialPhotoStatus").textContent = "";
+    renderTrialPhotos();
     showTrialMissing([]);
     var del = document.getElementById("deleteTrialBtn");
     del.hidden = !m; resetConfirm(del, "Eliminar");
     document.getElementById("trialModalOverlay").hidden = false;
     if (!m) prefillTrialFromClient();
   }
-  function closeTrialModal(){
+  // Closing without saving removes the photos added meanwhile; saved=true keeps them.
+  function closeTrialModal(saved){
+    if (saved !== true) trialPhotosAdded.forEach(function(id){ idbDelete(id).catch(function(){}); });
+    trialPhotosAdded = []; trialPhotosRemoved = [];
+    releaseTrialPhotoUrls();
     document.getElementById("trialModalOverlay").hidden = true;
     editingTrialId = null;
   }
@@ -3220,7 +3548,8 @@
     };
     if (old) meetings[editingTrialId] = Object.assign({}, old, payload);
     else { payload.createdAt = Date.now(); meetings[genId()] = payload; }
-    saveStore(); closeTrialModal(); render();
+    trialPhotosRemoved.forEach(function(id){ idbDelete(id).catch(function(){}); });
+    saveStore(); closeTrialModal(true); render();
     return true;
   }
 
@@ -3234,7 +3563,7 @@
       var maq = trialEl("maquina"), cone = trialEl("cone");
       if (trialOp === "torn"){
         if (maq && /^Centro|^Fresadora/.test(maq.value)) maq.value = "Torno CNC";
-        if (cone && /^(BT40|SK40|HSK|CAT40)/.test(cone.value)) cone.value = "VDI 40";
+        if (cone && /^(BT|SK|HSK|CAT)/.test(cone.value)) cone.value = "VDI 40";
       } else {
         if (maq && /^Torno/.test(maq.value)) maq.value = "Centro de maquinação 3 eixos";
         if (cone && cone.value === "VDI 40") cone.value = "BT40";
@@ -3242,9 +3571,28 @@
       renderTrialRows({}, {});
       showTrialMissing([]);
     });
-    ov.addEventListener("input", function(e){ e.target.classList.remove("is-invalid"); calcTrial(); });
+    ov.addEventListener("input", function(e){
+      e.target.classList.remove("is-invalid");
+      if (e.target.id === "trial_dureza" || e.target.id === "trial_kc") delete e.target.dataset.auto;
+      if (e.target.id === "trial_material") applyMaterial();
+      var fig = e.target.closest(".trial-photo");
+      if (fig){
+        var ph = trialPhotos.filter(function(p){ return p.id === fig.dataset.id; })[0];
+        if (ph) ph.caption = e.target.value;
+        return;
+      }
+      calcTrial();
+    });
     ov.addEventListener("change", function(e){
-      if (e.target.id === "trial_iso" && TRIAL_KC[e.target.value]) trialEl("kc").value = TRIAL_KC[e.target.value];
+      if (e.target.id === "trial_iso"){
+        delete e.target.dataset.auto;
+        if (trialKc(e.target.value)){ trialEl("kc").value = trialKc(e.target.value); trialEl("kc").dataset.auto = "1"; }
+      }
+      if (e.target.id === "trialPhotoInput"){
+        var input = e.target;
+        addTrialPhotos(input.files).then(function(){ input.value = ""; });
+        return;
+      }
       if (e.target.id === "trialClient"){ populateProjectSelect("trialProject", "trialClient", null); prefillTrialFromClient(); }
       e.target.classList.remove("is-invalid");
       calcTrial();
@@ -3257,9 +3605,24 @@
     document.getElementById("draftTrialBtn").addEventListener("click", function(){ saveTrial(false); });
     document.getElementById("pdfTrialBtn").addEventListener("click", printTrialReport);
     document.getElementById("cancelTrialBtn").addEventListener("click", closeTrialModal);
+    document.getElementById("trialPhotos").addEventListener("click", function(e){
+      var del = e.target.closest(".trial-photo-del");
+      if (!del) return;
+      var id = del.closest(".trial-photo").dataset.id;
+      trialPhotos = trialPhotos.filter(function(p){ return p.id !== id; });
+      if (trialPhotosAdded.indexOf(id) >= 0){
+        trialPhotosAdded = trialPhotosAdded.filter(function(x){ return x !== id; });
+        idbDelete(id).catch(function(){});
+      } else trialPhotosRemoved.push(id);
+      renderTrialPhotos();
+    });
     document.getElementById("deleteTrialBtn").addEventListener("click", function(){
       var btn = this;
-      if (btn.dataset.confirming === "1"){ if (editingTrialId) delete meetings[editingTrialId]; saveStore(); closeTrialModal(); render(); }
+      if (btn.dataset.confirming === "1"){
+        if (editingTrialId) delete meetings[editingTrialId];
+        trialPhotos.map(function(p){ return p.id; }).concat(trialPhotosRemoved).forEach(function(id){ idbDelete(id).catch(function(){}); });
+        saveStore(); closeTrialModal(true); render();
+      }
       else { btn.dataset.confirming = "1"; btn.textContent = "Confirmar eliminação?"; btn.classList.add("confirming"); }
     });
     ov.addEventListener("click", function(e){ if (e.target === ov) closeTrialModal(); });
