@@ -328,6 +328,7 @@
 <div class="modal-overlay" id="taskModalOverlay" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="taskModalTitle">
     <h2 id="taskModalTitle">Nova tarefa</h2>
+    <p class="hint task-meeting-link" id="taskMeetingLink" hidden></p>
 
     <div class="field">
       <label for="taskTitle">Título</label>
@@ -515,7 +516,7 @@
     </div>
 
     <div class="field">
-      <label>Ações a seguir</label>
+      <label>Ações a seguir <span class="hint-inline">— cada ação fica também em Tarefas; com prazo, aparece na agenda</span></label>
       <div class="actions-list" id="actionsDraftList"></div>
       <div class="actions-add">
         <input type="text" id="newActionInput" maxlength="200" placeholder="Adicionar ação e Enter..." />

@@ -1256,6 +1256,7 @@
     var cname = inClientGroup ? null : clientName(t.clientId);
     if (cname) subParts.push(cname);
     if (t.projectId && projects[t.projectId]) subParts.push("Projeto: " + projects[t.projectId].name);
+    if (t.meetingId && meetings[t.meetingId]) subParts.push("Reunião: " + meetings[t.meetingId].title);
     if (t.points && t.points.length){
       var doneCount = t.points.filter(function(p){ return p.done; }).length;
       subParts.push(doneCount + "/" + t.points.length + " pontos");
@@ -1418,7 +1419,7 @@
     row.appendChild(main);
     if (m.trial) row.appendChild(el("div", "meeting-row-badge trial-badge" + (m.trial.complete ? " is-done" : ""), m.trial.complete ? "Ensaio" : "Ensaio incompleto"));
     if (m.visit) row.appendChild(el("div", "meeting-row-badge visit-badge" + (m.visit.done ? " is-done" : ""), m.visit.done ? "Visita feita" : "Visita planeada"));
-    var pending = (m.actions || []).filter(function(a){ return !a.done; }).length;
+    var pending = pendingActionCount(id);
     if (pending > 0){
       row.appendChild(el("div", "meeting-row-badge", pending + " ação" + (pending > 1 ? "ões" : "") + " pendente" + (pending > 1 ? "s" : "")));
     }
@@ -1710,7 +1711,7 @@
     Object.keys(meetings).forEach(function(id){
       var m = meetings[id];
       if (m.projectId !== pid) return;
-      var actions = m.actions || [];
+      var actions = meetingActions(id);
       var pending = actions.filter(function(a){ return !a.done; }).length;
       var state = m.date && m.date > today ? { cls:"planned", text:"Agendada" }
         : (pending ? { cls:"soon", text:pending + (pending === 1 ? " ação pendente" : " ações pendentes") } : { cls:"done", text:"Realizada" });
@@ -2053,6 +2054,61 @@
     saveStore(); closeTaskModal(); render();
   }
 
+  // ---------- meeting actions are tasks ----------
+  // An action agreed in a meeting is a task with meetingId, so it shows in Tarefas and, with a
+  // due date, in the agenda; the meeting lists its tasks as its actions. Actions kept inside the
+  // meeting by older versions are moved to tasks on start, after a sync and after an import. The
+  // task id is made from the meeting and action ids, so two devices moving the same action
+  // create the same task instead of two.
+  function actionTaskId(mid, aid){ return ("act_" + mid + "_" + aid).slice(0, 64); }
+  function meetingActionIds(mid){
+    return Object.keys(tasks).filter(function(id){ return tasks[id].meetingId === mid; })
+      .sort(function(a, b){ return (tasks[a].createdAt || 0) - (tasks[b].createdAt || 0); });
+  }
+  function meetingActions(mid){
+    return meetingActionIds(mid).map(function(id){
+      var t = tasks[id];
+      return { id:id, text:t.title, done:t.status === "done", due:validIso(t.due) ? t.due : "" };
+    });
+  }
+  function pendingActionCount(mid){ return meetingActions(mid).filter(function(a){ return !a.done; }).length; }
+  function newActionTask(m, mid, a, at){
+    return { title:a.text, clientId:m.clientId || null, projectId:m.projectId || null, points:[], priority:"media",
+      status:a.done ? "done" : "todo", due:validIso(a.due) ? a.due : "", notes:"", meetingId:mid, createdAt:at, updatedAt:at };
+  }
+  function migrateMeetingActions(){
+    var changed = false, now = Date.now();
+    Object.keys(meetings).forEach(function(mid){
+      var m = meetings[mid];
+      if (!Array.isArray(m.actions) || !m.actions.length) return;
+      m.actions.forEach(function(a, i){
+        if (!a || !String(a.text || "").trim()) return;
+        var tid = actionTaskId(mid, a.id || i);
+        if (!tasks[tid]) tasks[tid] = newActionTask(m, mid, { text:String(a.text).trim(), done:!!a.done, due:a.due }, now + i);
+      });
+      meetings[mid] = Object.assign({}, m, { actions:[], updatedAt:now });
+      changed = true;
+    });
+    return changed;
+  }
+  // Writes the actions edited in the meeting form back to their tasks.
+  function saveMeetingActions(mid, before, m){
+    var now = Date.now(), keep = {};
+    actionsDraft.forEach(function(a, i){
+      var t = tasks[a.id] && tasks[a.id].meetingId === mid ? tasks[a.id] : null;
+      if (!t){ var tid = actionTaskId(mid, genId()); keep[tid] = true; tasks[tid] = newActionTask(m, mid, a, now + i); return; }
+      keep[a.id] = true;
+      var status = a.done ? "done" : (t.status === "done" ? "todo" : t.status);
+      var patch = { title:a.text, status:status, due:validIso(a.due) ? a.due : "" };
+      // The task follows the meeting's client/project unless it was changed in Tarefas.
+      if ((t.clientId || null) === ((before && before.clientId) || null)) patch.clientId = m.clientId || null;
+      if ((t.projectId || null) === ((before && before.projectId) || null)) patch.projectId = m.projectId || null;
+      var differs = Object.keys(patch).some(function(k){ return (t[k] || "") !== (patch[k] || ""); });
+      if (differs) tasks[a.id] = Object.assign({}, t, patch, { updatedAt:now });
+    });
+    meetingActionIds(mid).forEach(function(id){ if (!keep[id]) delete tasks[id]; });
+  }
+
   // ---------- meeting ops ----------
   function saveMeetingFromModal(){
     var title = document.getElementById("meetingTitle").value.trim();
@@ -2066,11 +2122,14 @@
       agenda: document.getElementById("meetingAgenda").value.trim(),
       notes: document.getElementById("meetingNotes").value.trim(),
       summary: document.getElementById("meetingSummary").value.trim(),
-      actions: actionsDraft.map(function(a){ return { id:a.id, text:a.text, done:!!a.done }; }),
+      actions: [],
       updatedAt: Date.now()
     };
-    if (editingMeetingId){ meetings[editingMeetingId] = Object.assign({}, meetings[editingMeetingId], payload); }
-    else { payload.createdAt = Date.now(); meetings[genId()] = payload; }
+    if (document.getElementById("newActionInput").value.trim()) addActionDraft(document.getElementById("newActionInput").value);
+    var mid = editingMeetingId || genId(), before = editingMeetingId ? meetings[editingMeetingId] : null;
+    if (before){ meetings[mid] = Object.assign({}, before, payload); }
+    else { payload.createdAt = Date.now(); meetings[mid] = payload; }
+    saveMeetingActions(mid, before, meetings[mid]);
     saveStore(); closeMeetingModal(); render();
   }
   function deleteEditingMeeting(){
@@ -2090,6 +2149,11 @@
       cb.addEventListener("change", function(){ item.done = cb.checked; renderActionsDraft(); });
       row.appendChild(cb);
       row.appendChild(el("span", "action-text" + (item.done ? " done" : ""), escapeHtml(item.text)));
+      var due = document.createElement("input");
+      due.type = "date"; due.className = "action-due"; due.value = item.due || "";
+      due.title = "Prazo (opcional)"; due.setAttribute("aria-label", "Prazo de: " + item.text);
+      due.addEventListener("change", function(){ item.due = validIso(due.value) ? due.value : ""; });
+      row.appendChild(due);
       var rm = el("button", "icon-btn", "×");
       rm.type = "button"; rm.title = "Remover";
       rm.addEventListener("click", function(){
@@ -2102,7 +2166,8 @@
   }
   function addActionDraft(text){
     if (!text.trim()) return;
-    actionsDraft.push({ id:genId(), text:text.trim(), done:false });
+    actionsDraft.push({ id:genId(), text:text.trim(), done:false, due:"" });
+    document.getElementById("newActionInput").value = "";
     renderActionsDraft();
   }
 
@@ -2629,6 +2694,18 @@
     var title = document.getElementById("taskModalTitle");
     var deleteBtn = document.getElementById("deleteTaskBtn");
     var focusId = "taskTitle";
+    var fromMeeting = id && tasks[id] && tasks[id].meetingId && meetings[tasks[id].meetingId] ? tasks[id].meetingId : null;
+    var link = document.getElementById("taskMeetingLink");
+    link.hidden = !fromMeeting;
+    if (fromMeeting){
+      link.innerHTML = "";
+      link.appendChild(document.createTextNode("Ação da reunião "));
+      var open = el("button", "link-btn");
+      open.type = "button";
+      open.textContent = "«" + meetings[fromMeeting].title + "» de " + formatDateShort(meetings[fromMeeting].date);
+      open.addEventListener("click", function(){ closeTaskModal(); openMeetingModal(fromMeeting); });
+      link.appendChild(open);
+    }
     if (id && tasks[id]){
       var t = tasks[id];
       title.textContent = "Editar tarefa";
@@ -3121,7 +3198,7 @@
       document.getElementById("meetingAgenda").value = m.agenda || "";
       document.getElementById("meetingNotes").value = m.notes || "";
       document.getElementById("meetingSummary").value = m.summary || "";
-      actionsDraft = (m.actions || []).map(function(a){ return { id:a.id, text:a.text, done:!!a.done }; });
+      actionsDraft = meetingActions(id);
       deleteBtn.hidden = false;
       resetConfirm(deleteBtn, "Eliminar");
     } else {
@@ -3879,7 +3956,7 @@
   }
   function removeVisit(id){
     var m = meetings[id];
-    var hasContent = m.notes || m.summary || m.agenda || (m.actions && m.actions.length);
+    var hasContent = m.notes || m.summary || m.agenda || meetingActionIds(id).length;
     if (hasContent && !window.confirm("Esta visita tem notas. Retirar do plano e apagar as notas?")) return;
     delete meetings[id];
     renumberVisits(visitIdsFor(visitsDay));
@@ -4251,6 +4328,7 @@
       if (t.status === "doing") extra.push("em curso");
       if (validIso(t.due)) extra.push(t.due < today ? "atrasada desde " + formatDateShort(t.due) : "prazo " + formatDateShort(t.due));
       if (t.priority === "alta") extra.push("prioridade alta");
+      if (t.meetingId && meetings[t.meetingId]) extra.push("da reunião de " + formatDateShort(meetings[t.meetingId].date));
       briefItem(ol, t.title || "Tarefa", extra.join(" · "), "is-task" + (validIso(t.due) && t.due < today ? " is-late" : ""),
         function(){ goFromBrief(function(){ openTaskModal(id); }); });
     });
@@ -4615,6 +4693,7 @@
       meetings = parsed.meetings || {};
       projects = parsed.projects || {};
       expenses = parsed.expenses || {};
+      migrateMeetingActions();
       saveStore();
       render();
     };
@@ -5004,7 +5083,7 @@
   function main(){
     if (VERSION_MISMATCH) showUpdateIncomplete();
     if (testDataMode) showTestDataBanner();
-    try { loadStore(); }
+    try { loadStore(); if (migrateMeetingActions()) saveStore(); }
     catch(e){ console.error("loadStore falhou", e); showFatalError("carregar dados", e); }
     forgetStoredSalesCopy();
 
@@ -5062,8 +5141,11 @@
           });
         });
       }
+      // Actions an older version kept in a meeting become tasks; that change is synced back.
+      var migrated = migrateMeetingActions();
       saveStore();
       applyingSyncedData = false;
+      if (migrated){ saveStore(); concurrentChanges = true; }
       render();
       return concurrentChanges;
     },
