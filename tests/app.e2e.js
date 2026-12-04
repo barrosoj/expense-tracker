@@ -151,6 +151,235 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   for (let i = 0; i < 12; i++) await page.click("#salesEditPrevBtn"); // …into last year
   check("other years are read-only", await page.evaluate(() => salesEditSale.disabled && salesEditSaveBtn.disabled && !salesEditReadOnly.hidden));
 
+  console.log("Tool trial report");
+  await page.evaluate(() => document.querySelector('[data-view="clients"]').click());
+  await page.evaluate(() => addClientBtn.click());
+  await page.fill("#clientName", "Cliente Teste Lda");
+  await page.click("#saveClientBtn");
+  await page.evaluate(() => document.querySelector('[data-view="meetings"]').click());
+  await page.click("#addTrialBtn");
+  check("the trial form opens", await page.evaluate(() => !trialModalOverlay.hidden));
+  check("asks for machine, coolant and material", await page.evaluate(() => ["trial_maquina", "trial_cone", "trial_smax", "trial_refrig", "trial_refapl", "trial_iso", "trial_dureza"].every((id) => document.getElementById(id))));
+  await page.fill("#trial_d_b", "10");
+  await page.fill("#trial_z_b", "4");
+  await page.fill("#trial_vc_b", "200");
+  await page.fill("#trial_fz_b", "0,05");
+  await page.fill("#trial_tciclo_a", "10");
+  await page.fill("#trial_tciclo_b", "8");
+  const calc = () => page.evaluate(() => JSON.parse(JSON.stringify({ s: trial_s_b.value, f: trial_f_b.value, gain: trialGain.textContent }).replace(/[  ]/g, " ")));
+  equal("S and F calculated from Vc, D, z and fz", await calc(), { s: "6366", f: "1273", gain: "+25 %" });
+  await page.click("#saveTrialBtn");
+  check("cannot conclude with required fields missing", await page.evaluate(() => !trialModalOverlay.hidden && !trialMissing.hidden && /Faltam \d+ campos/.test(trialMissing.textContent)));
+  await page.evaluate(() => trialMissing.querySelector("button").click());
+  check("tapping a missing field focuses it", await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("is-invalid")));
+  await page.click("#draftTrialBtn");
+  const badges = () => page.evaluate(() => [...document.querySelectorAll("#meetingsList .trial-badge")].map((b) => b.textContent));
+  equal("a draft is saved as an incomplete trial", await badges(), ["Ensaio incompleto"]);
+  await page.evaluate(() => document.querySelector("#meetingsList .trial-badge").closest(".meeting-row").click());
+  equal("reopening keeps the values", await page.evaluate(() => [trialModalOverlay.hidden, trial_vc_b.value, trial_fz_b.value]), [false, "200", "0,05"]);
+  await page.click('#trialOpSeg [data-val="torn"]');
+  check("turning asks for the part diameter and fn, not z", await page.evaluate(() => !!document.getElementById("trial_dp_a") && !!document.getElementById("trial_fn_a") && !document.getElementById("trial_z_a")));
+  await page.click('#trialOpSeg [data-val="fres"]');
+  equal("switching the operation and back keeps the values", await page.evaluate(() => [trial_d_b.value, trial_z_b.value, trial_fz_b.value]), ["10", "4", "0,05"]);
+  await page.evaluate(() => {
+    document.querySelectorAll("#trialModalOverlay [required]").forEach((e) => {
+      if (String(e.value).trim()) return;
+      if (e.tagName === "SELECT") e.selectedIndex = 1; else e.value = "1";
+    });
+  });
+  await page.click("#saveTrialBtn");
+  check("with everything filled the trial is concluded", await page.evaluate(() => trialModalOverlay.hidden));
+  equal("the list shows the concluded trial", await badges(), ["Ensaio"]);
+  await page.evaluate(() => document.querySelector("#meetingsList .trial-badge").closest(".meeting-row").click());
+  await page.evaluate(() => { window.__printed = 0; window.print = () => { window.__printed++; }; });
+  await page.click("#pdfTrialBtn");
+  await page.waitForFunction(() => window.__printed === 1);
+  const report = await page.evaluate(() => ({ title: document.title, text: printReport.innerText.replace(/[  ]/g, " ").replace(/\s+/g, " ") }));
+  check("PDF: the report has the trial's data and results", ["Relatório de ensaio de ferramenta", "Cliente Teste Lda", "Atual (concorrente)", "Ensaio (proposta)", "6366", "1273", "+25 %", "Resultado do ensaio"].every((x) => report.text.includes(x)) && !/Rascunho/.test(report.text), report.text);
+  check("PDF: the file is named after the client and date", /^Ensaio Cliente Teste Lda \d{4}-\d{2}-\d{2}/.test(report.title), report.title);
+  await page.emulateMedia({ media: "print" });
+  check("PDF: only the report is printed", await page.evaluate(() => getComputedStyle(document.querySelector(".app")).display === "none" && getComputedStyle(trialModalOverlay).display === "none" && getComputedStyle(printReport).display === "block"));
+  await page.emulateMedia({ media: "screen" });
+  await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+  check("PDF: after printing the app is back as it was", await page.evaluate(() => document.title === "Nuvanea" && !document.body.classList.contains("print-trial") && printReport.innerHTML === "" && !trialModalOverlay.hidden));
+  await page.click("#cancelTrialBtn");
+  console.log("Meeting actions are tasks");
+  const isoIn = (days) => page.evaluate((d) => { const x = new Date(); x.setDate(x.getDate() + d); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); }, days);
+  const due = await isoIn(2);
+  await page.evaluate(() => { document.querySelector('[data-view="clients"]').click(); addClientBtn.click(); });
+  await page.fill("#clientName", "Cliente Ações Lda");
+  await page.click("#saveClientBtn");
+  await page.evaluate(() => { document.querySelector('[data-view="meetings"]').click(); addMeetingBottomBtn.click(); });
+  await page.fill("#meetingTitle", "Reunião de arranque");
+  await page.evaluate(() => { const s = meetingClient; s.value = [...s.options].find((o) => o.text === "Cliente Ações Lda").value; s.dispatchEvent(new Event("change", { bubbles: true })); });
+  await page.fill("#newActionInput", "Enviar dados de corte");
+  await page.press("#newActionInput", "Enter");
+  await page.fill("#actionsDraftList .action-due", due);
+  await page.dispatchEvent("#actionsDraftList .action-due", "change");
+  await page.fill("#newActionInput", "Pedir amostras"); // typed but not added: kept on save
+  await page.click("#saveMeetingBtn");
+  const taskRows = () => page.evaluate(() => { document.querySelector('[data-view="tasks"]').click(); return [...document.querySelectorAll(".task-row")].map((r) => r.innerText.replace(/\s+/g, " ")); });
+  let rows = await taskRows();
+  check("each action is a task linked to the meeting", ["Enviar dados de corte", "Pedir amostras"].every((t) => rows.some((r) => r.includes(t) && r.includes("Reunião: Reunião de arranque"))), rows);
+  check("the task takes the meeting's client", rows.some((r) => r.includes("Enviar dados de corte") && r.includes("Cliente Ações Lda")), rows);
+  const agenda = await page.evaluate(() => { document.querySelector('[data-view="home"]').click(); return [...document.querySelectorAll("#agendaDays .agenda-item")].map((r) => r.innerText.replace(/\s+/g, " ")); });
+  check("an action with a due date shows in the agenda", agenda.some((r) => /Enviar dados de corte/.test(r)), agenda);
+  await page.evaluate(() => document.querySelector('[data-view="tasks"]').click());
+  await page.evaluate(() => [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Pedir amostras")).querySelector(".task-row-main").click());
+  check("the task links back to its meeting", await page.evaluate(() => !taskMeetingLink.hidden && /Reunião de arranque/.test(taskMeetingLink.textContent)));
+  await page.evaluate(() => taskMeetingLink.querySelector("button").click());
+  check("the link opens the meeting", await page.evaluate(() => taskModalOverlay.hidden && !meetingModalOverlay.hidden && meetingTitle.value === "Reunião de arranque"));
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    document.querySelector('[data-view="tasks"]').click();
+    const row = [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Enviar dados de corte"));
+    row.querySelector(".task-status").click();
+  });
+  await page.evaluate(() => {
+    const row = [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Enviar dados de corte"));
+    row.querySelector(".task-status").click(); // todo → doing → done
+  });
+  const meetingDraft = () => page.evaluate(() => {
+    document.querySelector('[data-view="meetings"]').click();
+    [...document.querySelectorAll(".meeting-row")].find((r) => r.innerText.includes("Reunião de arranque")).click();
+    return [...document.querySelectorAll("#actionsDraftList .action-item")].map((r) => [r.querySelector(".action-text").textContent, r.querySelector("input[type=checkbox]").checked, r.querySelector(".action-due").value]);
+  });
+  equal("done in Tarefas shows as done in the meeting, with its due date", await meetingDraft(), [["Enviar dados de corte", true, due], ["Pedir amostras", false, ""]]);
+  await page.evaluate(() => [...document.querySelectorAll("#actionsDraftList .action-item")].find((r) => r.innerText.includes("Pedir amostras")).querySelector(".icon-btn").click());
+  await page.click("#saveMeetingBtn");
+  rows = await taskRows();
+  check("removing an action in the meeting removes its task", !rows.some((r) => r.includes("Pedir amostras")), rows);
+
+  console.log("Actions saved by older versions move to tasks");
+  await page.evaluate(() => {
+    const key = "quadroTarefasOffline_v1:u1", data = JSON.parse(localStorage.getItem(key));
+    data.meetings.legacyM = { title: "Reunião antiga", clientId: null, date: "2026-01-10", actions: [{ id: "a1", text: "Ligar ao comprador", done: false }, { id: "a2", text: "Enviar catálogo", done: true }], createdAt: 1, updatedAt: 1 };
+    localStorage.setItem(key, JSON.stringify(data));
+  });
+  const legacy = () => page.evaluate(() => {
+    const data = JSON.parse(localStorage.getItem("quadroTarefasOffline_v1:u1"));
+    return { actions: data.meetings.legacyM.actions, tasks: Object.entries(data.tasks).filter(([, t]) => t.meetingId === "legacyM").map(([id, t]) => [id, t.title, t.status]).sort() };
+  });
+  await open();
+  const moved = { actions: [], tasks: [["act_legacyM_a1", "Ligar ao comprador", "todo"], ["act_legacyM_a2", "Enviar catálogo", "done"]] };
+  equal("older actions become tasks and leave the meeting", await legacy(), moved);
+  await open();
+  equal("starting again creates no duplicates", await legacy(), moved);
+  console.log("Daily workflow: create menu, search, client sheet, meetings, repeats, calendar");
+  const dayIn = (days) => page.evaluate((d) => { const x = new Date(); x.setDate(x.getDate() + d); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); }, days);
+  const view = (v) => page.evaluate((v) => document.querySelector(`#viewTabs [data-view="${v}"]`).click(), v);
+  await view("home");
+  check("Início has a + button", await page.evaluate(() => !newItemBtn.hidden && newItemBtn.textContent === "+ Novo"));
+  await page.click("#newItemBtn");
+  check("+ on Início asks what to create", await page.evaluate(() => !createModalOverlay.hidden && document.querySelectorAll("#createModalOverlay [data-create]").length === 5));
+  await page.click('#createModalOverlay [data-create="client"]');
+  check("choosing Cliente opens a new client", await page.evaluate(() => createModalOverlay.hidden && !clientModalOverlay.hidden));
+  await page.fill("#clientName", "Prensas Fictícias Lda");
+  await page.fill("#clientNotes", "Tem uma prensa hidráulica antiga");
+  await page.click("#saveClientBtn");
+  await view("tasks");
+  await page.evaluate(() => newItemBtn.click());
+  await page.fill("#taskTitle", "Rever proposta semanal");
+  await page.selectOption("#taskClient", { label: "Prensas Fictícias Lda" });
+  await page.fill("#taskNotes", "Levar catálogo de brocas");
+  const today = await dayIn(0);
+  await page.fill("#taskDue", today);
+  await page.selectOption("#taskRepeat", "w1");
+  await page.click("#saveTaskBtn");
+
+  await page.keyboard.press("Control+k");
+  check("Ctrl+K opens the search", await page.evaluate(() => !searchModalOverlay.hidden));
+  await page.fill("#searchInput", "hidraulica");
+  const results = () => page.evaluate(() => [...document.querySelectorAll("#searchResults .search-group, #searchResults .hit-row")].map((e) => e.innerText.replace(/\s+/g, " ")));
+  let res = await results();
+  check("search ignores accents and finds the client by its notes", res[0] === "CLIENTES · 1" || res[0] === "Clientes · 1", res);
+  check("the hit shows where the word was found", res.some((r) => r.includes("Prensas Fictícias Lda") && /prensa hidráulica/.test(r)), res);
+  await page.fill("#searchInput", "brocas proposta");
+  res = await results();
+  check("every word must match (task found by title and notes)", res.length === 2 && res[1].includes("Rever proposta semanal"), res);
+  await page.click("#searchResults .hit-row");
+  check("a hit opens the item", await page.evaluate(() => searchModalOverlay.hidden && !taskModalOverlay.hidden && taskTitle.value === "Rever proposta semanal"));
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(() => { const b = [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Rever proposta semanal")); b.querySelector(".task-status").click(); });
+  await page.evaluate(() => { const b = [...document.querySelectorAll(".task-row")].find((r) => r.innerText.includes("Rever proposta semanal")); b.querySelector(".task-status").click(); });
+  const stored = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem("quadroTarefasOffline_v1:u1")).tasks).filter((t) => t.title === "Rever proposta semanal").map((t) => [t.status, t.due, t.repeat]).sort());
+  const nextWeek = await dayIn(7);
+  equal("finishing a weekly task creates next week's", await stored(), [["done", today, "w1"], ["todo", nextWeek, "w1"]].sort());
+
+  await view("clients");
+  await page.evaluate(() => [...document.querySelectorAll("#clientsView .client-card")].find((e) => e.textContent.includes("Prensas Fictícias Lda")).click());
+  const hist = await page.evaluate(() => [clientHistory.hidden, clientHistory.innerText.replace(/\s+/g, " ")]);
+  check("the client sheet shows the client's history", !hist[0] && /Em aberto · 1/i.test(hist[1]) && /Rever proposta semanal/.test(hist[1]), hist);
+  await page.evaluate(() => [...clientHistory.querySelectorAll("button")].find((b) => b.textContent === "+ Reunião").click());
+  check("+ Reunião from the sheet picks the client", await page.evaluate(() => !meetingModalOverlay.hidden && meetingClient.options[meetingClient.selectedIndex].text === "Prensas Fictícias Lda"));
+  await page.fill("#meetingTitle", "Visita técnica futura");
+  await page.fill("#meetingDate", await dayIn(3));
+  await page.fill("#meetingTime", "10:30");
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#meetingIcsBtn")]);
+  const ics = require("fs").readFileSync(await dl.path(), "utf8");
+  const d3 = (await dayIn(3)).replace(/-/g, "");
+  check("the meeting goes to the calendar with a reminder", ics.includes("BEGIN:VEVENT") && ics.includes("DTSTART:" + d3 + "T103000") && ics.includes("TRIGGER:-PT15M") && ics.includes("SUMMARY:Visita técnica futura · Prensas Fictícias Lda"), ics);
+  await page.click("#saveMeetingBtn");
+  await view("meetings");
+  await page.evaluate(() => newItemBtn.click());
+  await page.fill("#meetingTitle", "Reunião passada");
+  await page.fill("#meetingDate", await dayIn(-10));
+  await page.click("#saveMeetingBtn");
+  const groups = await page.evaluate(() => [...document.querySelectorAll("#meetingsList .meetings-group, #meetingsList .meeting-row .meeting-row-title")].map((e) => e.textContent));
+  check("meetings: next ones first, then history", groups[0].startsWith("Próximas") && groups.indexOf("Visita técnica futura") > 0 && groups.findIndex((g) => g.startsWith("Histórico")) > groups.indexOf("Visita técnica futura") && groups.indexOf("Reunião passada") > groups.findIndex((g) => g.startsWith("Histórico")), groups);
+  await page.click('#meetingsKindSeg [data-val="visit"]');
+  check("the Visitas filter hides meetings", await page.evaluate(() => !/Reunião passada|Visita técnica futura/.test(meetingsList.innerText)));
+  await page.click('#meetingsKindSeg [data-val="all"]');
+  console.log("Km report");
+  // Fake routing service: 10 km per leg, so the expected km depend only on how many points are sent.
+  const osrmCalls = [];
+  await page.route(/^https:\/\/router\.project-osrm\.org\//, (r) => {
+    const pts = decodeURIComponent(new URL(r.request().url()).pathname.split("/").pop()).split(";");
+    osrmCalls.push(pts.length);
+    r.fulfill({ contentType: "application/json", body: JSON.stringify({ code: "Ok", routes: [{ distance: (pts.length - 1) * 10000, duration: 600, legs: [], geometry: { coordinates: pts.map((p) => p.split(",").map(Number)) } }] }) });
+  });
+  const month = await page.evaluate(() => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); });
+  await page.evaluate((month) => {
+    const key = "quadroTarefasOffline_v1:u1", data = JSON.parse(localStorage.getItem(key));
+    Object.assign(data.clients, {
+      kmA: { name: "Fábrica A", lat: 39.74, lng: -8.93, order: 90 },
+      kmB: { name: "Fábrica B", lat: 39.75, lng: -8.81, order: 91 },
+      kmC: { name: "Fábrica Sem Mapa", order: 92 },
+    });
+    Object.assign(data.meetings, {
+      kv1: { title: "Visita A", clientId: "kmA", date: month + "-02", visit: { order: 1, done: true } },
+      kv2: { title: "Visita B", clientId: "kmB", date: month + "-02", visit: { order: 2, done: true } },
+      kv3: { title: "Visita C", clientId: "kmC", date: month + "-02", visit: { order: 3, done: true } },
+      kv4: { title: "Visita A outra vez", clientId: "kmA", date: month + "-03", visit: { order: 1, done: true } },
+      kv5: { title: "Visita por fazer", clientId: "kmB", date: month + "-03", visit: { order: 2, done: false } },
+    });
+    localStorage.setItem(key, JSON.stringify(data));
+  }, month);
+  await open();
+  await page.evaluate(() => document.querySelector('#viewTabs [data-view="expenses"]').click());
+  await page.click("#kmReportBtn");
+  await page.waitForFunction(() => !kmCsvBtn.disabled);
+  const kmTable = () => page.evaluate(() => [...document.querySelectorAll("#kmTable tr")].map((tr) => [...tr.children].map((c) => c.textContent.trim())));
+  equal("only visits done, in plan order, km between them", (await kmTable()).slice(1).map((r) => r.slice(1)), [
+    ["Fábrica A → Fábrica B → Fábrica Sem Mapa (1 sem localização)", "10,0"], ["Fábrica A", "0,0"], ["2 dias", "10,0"],
+  ]);
+  check("names are never sent to the routing service, only coordinates", osrmCalls.length === 1 && osrmCalls[0] === 2, osrmCalls);
+  await page.evaluate(() => localStorage.setItem("quadroTarefasOffline_v1:u1:kmstart", JSON.stringify({ address: "Casa fictícia", lat: 39.7, lng: -8.9 })));
+  await page.click("#kmCloseBtn");
+  await page.click("#kmReportBtn");
+  await page.waitForFunction(() => !kmCsvBtn.disabled);
+  const withStart = await kmTable();
+  equal("with a starting point: out, through the visits and back", withStart.slice(1).map((r) => r.slice(1)), [
+    ["Fábrica A → Fábrica B → Fábrica Sem Mapa (1 sem localização)", "30,0"], ["Fábrica A", "20,0"], ["2 dias", "50,0"],
+  ]);
+  check("the starting point is shown", await page.evaluate(() => /Partida e regresso: Casa fictícia/.test(kmStartText.textContent)));
+  const [kmDl] = await Promise.all([page.waitForEvent("download"), page.click("#kmCsvBtn")]);
+  const kmCsv = require("fs").readFileSync(await kmDl.path(), "utf8").replace(/^﻿/, "").split("\r\n");
+  equal("CSV for the month", [kmDl.suggestedFilename(), kmCsv[0], kmCsv[1], kmCsv[3]],
+    [`km-${month}.csv`, "Data;Visitas;Km;Notas", `${month}-02;Fábrica A > Fábrica B > Fábrica Sem Mapa;30,0;1 sem localização`, "Total;2 dias;50,0;inclui partida e regresso"]);
+  await page.click("#kmCloseBtn");
+
   check("no page errors", pageErrors.length === 0, pageErrors);
   check("no CSP blocks", cspErrors.length === 0, cspErrors);
   await browser.close();

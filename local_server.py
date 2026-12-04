@@ -22,6 +22,8 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8080"))
 ALLOWED_HOSTS = {"127.0.0.1:%d" % PORT, "localhost:%d" % PORT}
 BLOCKED_EXT = (".py", ".cmd", ".sh", ".sql", ".md", ".xlsx", ".xls", ".csv", ".json")
+# Fictitious data for the test-data mode (?testdata): the one .json file the app may load.
+ALLOWED_FILES = {"/tests/fixtures/sample-data.json"}
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -49,6 +51,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
         if any(p.startswith(".") for p in parts):
             return False
+        if path in ALLOWED_FILES:
+            return True
         # manifest.webmanifest is fine; data and source files are not.
         return not path.lower().endswith(BLOCKED_EXT)
 

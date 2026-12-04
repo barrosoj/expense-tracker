@@ -6,7 +6,7 @@
   // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
   // update) with this newer app.js, and buttons the code expects are missing: reload once to get
   // matching files instead of running half-broken.
-  var APP_VERSION = "v65";
+  var APP_VERSION = "v66";
   var VERSION_MISMATCH = (function(){
     var meta = document.querySelector('meta[name="nuvanea-version"]');
     if (meta && meta.getAttribute("content") === APP_VERSION) return false;
@@ -197,6 +197,63 @@
   }
 
   // ---------- storage ----------
+  // ---------- test-data mode ----------
+  // Opened locally with ?testdata (see auth.js): the app runs on the fictitious data in
+  // tests/fixtures/sample-data.json, kept in its own store, so everything tested stays recorded
+  // between visits without touching the real account, the cloud or the Drive.
+  var TEST_DATA_KEY = LEGACY_STORAGE_KEY + ":testdata";
+  var TEST_DATA_URL = "tests/fixtures/sample-data.json";
+  var testDataMode = false;
+
+  // "@today", "@today+3", "@today-2" → real dates, so the agenda, visits and deadlines
+  // always look current whatever day the data is loaded.
+  function resolveTestDates(value){
+    if (typeof value === "string"){
+      var m = /^@today([+-]\d+)?$/.exec(value);
+      if (!m) return value;
+      var d = new Date();
+      d.setDate(d.getDate() + (m[1] ? parseInt(m[1], 10) : 0));
+      return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+    }
+    if (Array.isArray(value)) return value.map(resolveTestDates);
+    if (value && typeof value === "object"){
+      var out = {};
+      Object.keys(value).forEach(function(k){ out[k] = resolveTestDates(value[k]); });
+      return out;
+    }
+    return value;
+  }
+
+  // Fetches the fixture, resolves its dates and stores it as the test-data store.
+  function loadTestData(){
+    return fetch(TEST_DATA_URL, { cache:"no-cache" }).then(function(r){
+      if (!r.ok) throw new Error("ficheiro de dados de teste indisponível (" + r.status + ")");
+      return r.json();
+    }).then(function(raw){
+      var data = resolveTestDates(raw), now = Date.now(), out = {};
+      ["clients", "tasks", "meetings", "projects", "expenses"].forEach(function(col){
+        out[col] = {};
+        Object.keys(data[col] || {}).forEach(function(id){
+          out[col][id] = Object.assign({ createdAt:now, updatedAt:now }, data[col][id]);
+        });
+      });
+      localStorage.setItem(TEST_DATA_KEY, JSON.stringify(out));
+    });
+  }
+
+  function showTestDataBanner(){
+    var b = document.getElementById("testDataBanner");
+    if (!b) return;
+    b.hidden = false;
+    document.getElementById("testDataResetBtn").addEventListener("click", function(){
+      if (!window.confirm("Apagar o que testaste e voltar aos dados de teste originais?")) return;
+      loadTestData().then(function(){ location.reload(); }, function(e){ alert("Não foi possível repor: " + (e && e.message ? e.message : e)); });
+    });
+    document.getElementById("testDataExitBtn").addEventListener("click", function(){
+      location.href = location.pathname;
+    });
+  }
+
   function defaultSeed(){
     return {
       clients: {},
@@ -935,7 +992,7 @@
     document.getElementById("homeView").hidden = !isHome;
     document.getElementById("clientsView").hidden = !isClients;
     document.getElementById("salesEditView").hidden = !isSalesEdit;
-    document.getElementById("newItemBtn").hidden = isHome || isSalesEdit;
+    document.getElementById("newItemBtn").hidden = isSalesEdit;
     if (isHome || isClients || isSalesEdit){
       document.getElementById("taskQuickAdd").hidden = true;
       document.getElementById("board").hidden = true;
@@ -1199,6 +1256,8 @@
     var cname = inClientGroup ? null : clientName(t.clientId);
     if (cname) subParts.push(cname);
     if (t.projectId && projects[t.projectId]) subParts.push("Projeto: " + projects[t.projectId].name);
+    if (t.meetingId && meetings[t.meetingId]) subParts.push("Reunião: " + meetings[t.meetingId].title);
+    if (REPEAT_LABEL[t.repeat] && t.status !== "done") subParts.push("↻ " + REPEAT_LABEL[t.repeat]);
     if (t.points && t.points.length){
       var doneCount = t.points.filter(function(p){ return p.done; }).length;
       subParts.push(doneCount + "/" + t.points.length + " pontos");
@@ -1338,13 +1397,23 @@
   function renderMeetingsList(){
     var wrap = document.getElementById("meetingsList");
     wrap.innerHTML = "";
-    var ids = visibleIds().sort(function(a,b){
-      var da = meetings[a].date || "0000-00-00", db2 = meetings[b].date || "0000-00-00";
-      if (da !== db2) return da < db2 ? 1 : -1;
+    var today = todayStr();
+    Array.prototype.forEach.call(document.querySelectorAll("#meetingsKindSeg button"), function(b){ b.classList.toggle("active", b.dataset.val === meetingsKind); });
+    var ids = visibleIds().filter(function(id){ return meetingsKind === "all" || meetingKindOf(meetings[id]) === meetingsKind; });
+    if (ids.length === 0){ wrap.appendChild(el("div", "empty-hint", meetingsKind === "all" ? "Sem reuniões registadas ainda." : "Nada deste tipo.")); return; }
+    function when(id){ var m = meetings[id]; return (m.date || "0000-00-00") + " " + (validTime(m.time) ? m.time : "99:99"); }
+    function upcoming(id){ var m = meetings[id]; return validIso(m.date) && m.date >= today && !(m.visit && m.visit.done); }
+    var next = ids.filter(upcoming).sort(function(a, b){ return when(a) < when(b) ? -1 : (when(a) > when(b) ? 1 : 0); });
+    var past = ids.filter(function(id){ return !upcoming(id); }).sort(function(a, b){
+      if (when(a) !== when(b)) return when(a) < when(b) ? 1 : -1;
       return (meetings[b].createdAt||0) - (meetings[a].createdAt||0);
     });
-    if (ids.length === 0){ wrap.appendChild(el("div", "empty-hint", "Sem reuniões registadas ainda.")); return; }
-    ids.forEach(function(id){ wrap.appendChild(renderMeetingRow(id)); });
+    [["Próximas", next, "meetings-next"], ["Histórico", past, "meetings-past"]].forEach(function(g){
+      if (!g[1].length) return;
+      var head = el("h3", "meetings-group " + g[2]); head.textContent = g[0] + " · " + g[1].length;
+      wrap.appendChild(head);
+      g[1].forEach(function(id){ wrap.appendChild(renderMeetingRow(id)); });
+    });
   }
 
   function renderMeetingRow(id){
@@ -1359,8 +1428,9 @@
     sub.appendChild(document.createTextNode(clientName(m.clientId) || "Sem cliente"));
     main.appendChild(sub);
     row.appendChild(main);
+    if (m.trial) row.appendChild(el("div", "meeting-row-badge trial-badge" + (m.trial.complete ? " is-done" : ""), m.trial.complete ? "Ensaio" : "Ensaio incompleto"));
     if (m.visit) row.appendChild(el("div", "meeting-row-badge visit-badge" + (m.visit.done ? " is-done" : ""), m.visit.done ? "Visita feita" : "Visita planeada"));
-    var pending = (m.actions || []).filter(function(a){ return !a.done; }).length;
+    var pending = pendingActionCount(id);
     if (pending > 0){
       row.appendChild(el("div", "meeting-row-badge", pending + " ação" + (pending > 1 ? "ões" : "") + " pendente" + (pending > 1 ? "s" : "")));
     }
@@ -1652,7 +1722,7 @@
     Object.keys(meetings).forEach(function(id){
       var m = meetings[id];
       if (m.projectId !== pid) return;
-      var actions = m.actions || [];
+      var actions = meetingActions(id);
       var pending = actions.filter(function(a){ return !a.done; }).length;
       var state = m.date && m.date > today ? { cls:"planned", text:"Agendada" }
         : (pending ? { cls:"soon", text:pending + (pending === 1 ? " ação pendente" : " ações pendentes") } : { cls:"done", text:"Realizada" });
@@ -1957,6 +2027,7 @@
   function setTaskStatus(id, statusId){
     if (!tasks[id] || tasks[id].status === statusId) return;
     tasks[id].status = statusId; tasks[id].updatedAt = Date.now();
+    spawnRepeat(id);
     flashTaskId = id;
     saveStore(); render();
   }
@@ -1982,17 +2053,75 @@
       priority: document.getElementById("prioritySeg").dataset.value,
       status: document.getElementById("statusSeg").dataset.value,
       due: document.getElementById("taskDue").value || "",
+      repeat: document.getElementById("taskRepeat").value || "",
       notes: document.getElementById("taskNotes").value.trim(),
       updatedAt: Date.now()
     };
+    var savedId = editingTaskId;
     if (editingTaskId){ tasks[editingTaskId] = Object.assign({}, tasks[editingTaskId], payload); }
-    else { payload.createdAt = Date.now(); var newId = genId(); tasks[newId] = payload; flashTaskId = newId; }
+    else { payload.createdAt = Date.now(); savedId = genId(); tasks[savedId] = payload; flashTaskId = savedId; }
+    spawnRepeat(savedId);
     saveStore(); closeTaskModal(); render();
   }
   function deleteEditingTask(){
     if (!editingTaskId) return;
     delete tasks[editingTaskId];
     saveStore(); closeTaskModal(); render();
+  }
+
+  // ---------- meeting actions are tasks ----------
+  // An action agreed in a meeting is a task with meetingId, so it shows in Tarefas and, with a
+  // due date, in the agenda; the meeting lists its tasks as its actions. Actions kept inside the
+  // meeting by older versions are moved to tasks on start, after a sync and after an import. The
+  // task id is made from the meeting and action ids, so two devices moving the same action
+  // create the same task instead of two.
+  function actionTaskId(mid, aid){ return ("act_" + mid + "_" + aid).slice(0, 64); }
+  function meetingActionIds(mid){
+    return Object.keys(tasks).filter(function(id){ return tasks[id].meetingId === mid; })
+      .sort(function(a, b){ return (tasks[a].createdAt || 0) - (tasks[b].createdAt || 0); });
+  }
+  function meetingActions(mid){
+    return meetingActionIds(mid).map(function(id){
+      var t = tasks[id];
+      return { id:id, text:t.title, done:t.status === "done", due:validIso(t.due) ? t.due : "" };
+    });
+  }
+  function pendingActionCount(mid){ return meetingActions(mid).filter(function(a){ return !a.done; }).length; }
+  function newActionTask(m, mid, a, at){
+    return { title:a.text, clientId:m.clientId || null, projectId:m.projectId || null, points:[], priority:"media",
+      status:a.done ? "done" : "todo", due:validIso(a.due) ? a.due : "", notes:"", meetingId:mid, createdAt:at, updatedAt:at };
+  }
+  function migrateMeetingActions(){
+    var changed = false, now = Date.now();
+    Object.keys(meetings).forEach(function(mid){
+      var m = meetings[mid];
+      if (!Array.isArray(m.actions) || !m.actions.length) return;
+      m.actions.forEach(function(a, i){
+        if (!a || !String(a.text || "").trim()) return;
+        var tid = actionTaskId(mid, a.id || i);
+        if (!tasks[tid]) tasks[tid] = newActionTask(m, mid, { text:String(a.text).trim(), done:!!a.done, due:a.due }, now + i);
+      });
+      meetings[mid] = Object.assign({}, m, { actions:[], updatedAt:now });
+      changed = true;
+    });
+    return changed;
+  }
+  // Writes the actions edited in the meeting form back to their tasks.
+  function saveMeetingActions(mid, before, m){
+    var now = Date.now(), keep = {};
+    actionsDraft.forEach(function(a, i){
+      var t = tasks[a.id] && tasks[a.id].meetingId === mid ? tasks[a.id] : null;
+      if (!t){ var tid = actionTaskId(mid, genId()); keep[tid] = true; tasks[tid] = newActionTask(m, mid, a, now + i); return; }
+      keep[a.id] = true;
+      var status = a.done ? "done" : (t.status === "done" ? "todo" : t.status);
+      var patch = { title:a.text, status:status, due:validIso(a.due) ? a.due : "" };
+      // The task follows the meeting's client/project unless it was changed in Tarefas.
+      if ((t.clientId || null) === ((before && before.clientId) || null)) patch.clientId = m.clientId || null;
+      if ((t.projectId || null) === ((before && before.projectId) || null)) patch.projectId = m.projectId || null;
+      var differs = Object.keys(patch).some(function(k){ return (t[k] || "") !== (patch[k] || ""); });
+      if (differs) tasks[a.id] = Object.assign({}, t, patch, { updatedAt:now });
+    });
+    meetingActionIds(mid).forEach(function(id){ if (!keep[id]) delete tasks[id]; });
   }
 
   // ---------- meeting ops ----------
@@ -2008,11 +2137,14 @@
       agenda: document.getElementById("meetingAgenda").value.trim(),
       notes: document.getElementById("meetingNotes").value.trim(),
       summary: document.getElementById("meetingSummary").value.trim(),
-      actions: actionsDraft.map(function(a){ return { id:a.id, text:a.text, done:!!a.done }; }),
+      actions: [],
       updatedAt: Date.now()
     };
-    if (editingMeetingId){ meetings[editingMeetingId] = Object.assign({}, meetings[editingMeetingId], payload); }
-    else { payload.createdAt = Date.now(); meetings[genId()] = payload; }
+    if (document.getElementById("newActionInput").value.trim()) addActionDraft(document.getElementById("newActionInput").value);
+    var mid = editingMeetingId || genId(), before = editingMeetingId ? meetings[editingMeetingId] : null;
+    if (before){ meetings[mid] = Object.assign({}, before, payload); }
+    else { payload.createdAt = Date.now(); meetings[mid] = payload; }
+    saveMeetingActions(mid, before, meetings[mid]);
     saveStore(); closeMeetingModal(); render();
   }
   function deleteEditingMeeting(){
@@ -2032,6 +2164,11 @@
       cb.addEventListener("change", function(){ item.done = cb.checked; renderActionsDraft(); });
       row.appendChild(cb);
       row.appendChild(el("span", "action-text" + (item.done ? " done" : ""), escapeHtml(item.text)));
+      var due = document.createElement("input");
+      due.type = "date"; due.className = "action-due"; due.value = item.due || "";
+      due.title = "Prazo (opcional)"; due.setAttribute("aria-label", "Prazo de: " + item.text);
+      due.addEventListener("change", function(){ item.due = validIso(due.value) ? due.value : ""; });
+      row.appendChild(due);
       var rm = el("button", "icon-btn", "×");
       rm.type = "button"; rm.title = "Remover";
       rm.addEventListener("click", function(){
@@ -2044,7 +2181,8 @@
   }
   function addActionDraft(text){
     if (!text.trim()) return;
-    actionsDraft.push({ id:genId(), text:text.trim(), done:false });
+    actionsDraft.push({ id:genId(), text:text.trim(), done:false, due:"" });
+    document.getElementById("newActionInput").value = "";
     renderActionsDraft();
   }
 
@@ -2571,6 +2709,18 @@
     var title = document.getElementById("taskModalTitle");
     var deleteBtn = document.getElementById("deleteTaskBtn");
     var focusId = "taskTitle";
+    var fromMeeting = id && tasks[id] && tasks[id].meetingId && meetings[tasks[id].meetingId] ? tasks[id].meetingId : null;
+    var link = document.getElementById("taskMeetingLink");
+    link.hidden = !fromMeeting;
+    if (fromMeeting){
+      link.innerHTML = "";
+      link.appendChild(document.createTextNode("Ação da reunião "));
+      var open = el("button", "link-btn");
+      open.type = "button";
+      open.textContent = "«" + meetings[fromMeeting].title + "» de " + formatDateShort(meetings[fromMeeting].date);
+      open.addEventListener("click", function(){ closeTaskModal(); openMeetingModal(fromMeeting); });
+      link.appendChild(open);
+    }
     if (id && tasks[id]){
       var t = tasks[id];
       title.textContent = "Editar tarefa";
@@ -2580,6 +2730,7 @@
       setSegValue("prioritySeg", t.priority || "media");
       setSegValue("statusSeg", t.status || "todo");
       document.getElementById("taskDue").value = t.due || "";
+      document.getElementById("taskRepeat").value = REPEAT_LABEL[t.repeat] ? t.repeat : "";
       document.getElementById("taskNotes").value = t.notes || "";
       pointsDraft = (t.points || []).map(function(p){ return { id:p.id, text:p.text, done:!!p.done }; });
       deleteBtn.hidden = false;
@@ -2593,6 +2744,7 @@
       setSegValue("prioritySeg", p.priority || "media");
       setSegValue("statusSeg", presetStatus || "todo");
       document.getElementById("taskDue").value = p.due || "";
+      document.getElementById("taskRepeat").value = "";
       document.getElementById("taskNotes").value = "";
       pointsDraft = [];
       deleteBtn.hidden = true;
@@ -2732,7 +2884,389 @@
   function closeTaskModal(){ document.getElementById("taskModalOverlay").hidden = true; editingTaskId = null; }
 
   // ---------- meeting modal ----------
-  function openMeetingModal(id, presetDate){
+  // ---------- tool trial (ensaio de ferramenta) ----------
+  // A trial is a meeting with a `trial` object, so it syncs like any meeting (no database change)
+  // and shows up in the agenda, the client's history and the visit brief. The form compares the
+  // customer's current tool with the proposed one under the same conditions; S and F are derived
+  // from Vc, the diameter and the feed, so they always match the recorded cutting data.
+  var TRIAL_OPS = { fres:"Fresagem", torn:"Torneamento", fur:"Furação" };
+  var TRIAL_OPNAMES = {
+    fres:["Desbaste","Semi-acabamento","Acabamento","Fresagem de cavidade","Facejamento","Fresagem de esquadria"],
+    torn:["Desbaste exterior","Acabamento exterior","Interior","Facejamento","Ranhurar / cortar"],
+    fur:["Furação","Furação profunda","Alargamento"]
+  };
+  var TRIAL_KC = { P:2000, M:2300, K:1200, N:800, S:2600, H:3500 }; // kc1 reference, N/mm²
+  // Sections under the general data. Field: [id, label, required, type, unit or options]
+  var TRIAL_SECTIONS = [
+    ["Máquina", [
+      ["maquina","Tipo de máquina",1,"select",["Centro de maquinação 3 eixos","Centro de maquinação 5 eixos","Torno CNC","Torno multitarefas","Torno automático (suíço)","Fresadora convencional","Furadora / roscadora"]],
+      ["modelo","Marca e modelo",0,"text"],
+      ["comando","Comando",0,"select",["Fanuc","Siemens","Heidenhain","Mazatrol","Outro"]],
+      ["cone","Cone / fixação",1,"select",["BT40","SK40 / DIN 69871","HSK-A63","CAT40","Capto C6","VDI 40","Outro"]],
+      ["smax","Rotação máxima",1,"number","rpm"],
+      ["pmax","Potência do spindle",1,"number","kW"],
+      ["estab","Estabilidade da fixação",1,"select",["Boa","Média","Fraca (vibração)"]]
+    ]],
+    ["Refrigeração", [
+      ["refrig","Tipo de refrigeração",1,"select",["Emulsão","Óleo integral","MQL (micro-lubrificação)","Ar comprimido","A seco"]],
+      ["refapl","Aplicação",1,"select",["Externa","Interna (pelo spindle)","Interna + externa"]],
+      ["pressao","Pressão",0,"number","bar"],
+      ["conc","Concentração",0,"number","%"]
+    ]],
+    ["Material da peça", [
+      ["material","Designação",1,"text"],
+      ["iso","Grupo ISO",1,"select",[["P","P · Aço"],["M","M · Inox"],["K","K · Ferro fundido"],["N","N · Alumínio / não ferrosos"],["S","S · Superligas / titânio"],["H","H · Aço temperado"]]],
+      ["dureza","Dureza",1,"text"],
+      ["kc","kc1 (editável)",0,"number","N/mm²"]
+    ]]
+  ];
+  var TRIAL_RESULT = [
+    ["desgaste","Desgaste observado",1,"select",["Desgaste de flanco uniforme","Cratera","Lascagem da aresta","Aresta postiça (BUE)","Entalhe (notch)","Deformação plástica","Quebra"]],
+    ["apara","Apara",0,"select",["Curta / fragmentada","Em espiral","Longa / enrolada"]],
+    ["ra","Rugosidade obtida",0,"number","Ra µm"],
+    ["vib","Vibração / ruído",0,"select",["Nenhuma","Ligeira","Forte"]],
+    ["conclusao","Conclusão",1,"select",["Aprovado","Aprovado com otimização","Não aprovado"]],
+    ["proximo","Próximo passo",0,"text"]
+  ];
+  // Comparison rows: [key, label, unit, required, operations ("*" = all), "calc" for derived values]
+  var TRIAL_ROWS = [
+    ["marca","Marca","",1,"*"], ["ref","Referência / n.º material","",1,"*"], ["classe","Classe / revestimento","",0,"*"],
+    ["d","Diâmetro da ferramenta D","mm",1,"fres fur"], ["dp","Diâmetro da peça D","mm",1,"torn"],
+    ["z","N.º de dentes z","",1,"fres"], ["vc","Velocidade de corte Vc","m/min",1,"*"], ["s","Rotação S","rpm",0,"*","calc"],
+    ["fz","Avanço por dente fz","mm/z",1,"fres"], ["fn","Avanço por rotação fn","mm/rot",1,"torn fur"], ["f","Avanço da mesa F","mm/min",0,"*","calc"],
+    ["ap","Profundidade de corte ap","mm",1,"fres torn"], ["ae","Largura de corte ae","mm",1,"fres"], ["prof","Profundidade do furo","mm",1,"fur"],
+    ["bal","Balanço da ferramenta","mm",0,"fres fur"], ["vida","Vida da ferramenta","peças",1,"*"], ["tciclo","Tempo de ciclo","min/peça",1,"*"],
+    ["preco","Preço da ferramenta","€",0,"*"], ["arestas","Arestas / reafiações","",0,"*"]
+  ];
+  var TEXT_ROWS = { marca:1, ref:1, classe:1 };
+  var editingTrialId = null, trialOp = "fres", trialRowCache = {};
+
+  function trialEl(id){ return document.getElementById("trial_" + id); }
+  function trialStr(id){ var e = trialEl(id); return e ? String(e.value).trim() : ""; }
+  function trialNum(id){ var v = parseFloat(trialStr(id).replace(",", ".")); return isNaN(v) ? NaN : v; }
+  function trialFmt(v, d){ return isFinite(v) ? v.toLocaleString("pt-PT", { maximumFractionDigits:d || 0, minimumFractionDigits:d || 0 }) : "—"; }
+  function trialRowApplies(r){ return r[4] === "*" || r[4].split(" ").indexOf(trialOp) >= 0; }
+
+  function trialFieldHtml(f, value){
+    var id = "trial_" + f[0], v = value == null ? "" : String(value);
+    var label = '<label for="' + id + '">' + escapeHtml(f[1]) + (f[2] ? ' <span class="req">*</span>' : "") +
+      (f[3] === "number" && f[4] ? ' <span class="hint-inline">' + escapeHtml(f[4]) + "</span>" : "") + "</label>";
+    var input;
+    if (f[3] === "select"){
+      input = '<select id="' + id + '"' + (f[2] ? " required" : "") + '><option value="">Escolher…</option>' + f[4].map(function(o){
+        var val = Array.isArray(o) ? o[0] : o, text = Array.isArray(o) ? o[1] : o;
+        return '<option value="' + escapeHtml(val) + '"' + (val === v ? " selected" : "") + ">" + escapeHtml(text) + "</option>";
+      }).join("") + "</select>";
+    } else {
+      input = '<input id="' + id + '" type="' + (f[3] === "number" ? "text\" inputmode=\"decimal" : "text") + '"' + (f[2] ? " required" : "") + ' value="' + escapeHtml(v) + '" />';
+    }
+    return '<div class="field">' + label + input + "</div>";
+  }
+
+  // Draws the generated parts of the form from saved values (t = trial object or {}).
+  function renderTrialForm(t){
+    var vals = t.fields || {};
+    document.getElementById("trialSections").innerHTML = TRIAL_SECTIONS.map(function(sec){
+      return '<fieldset class="trial-section"><legend>' + escapeHtml(sec[0]) + '</legend><div class="trial-grid">' +
+        sec[1].map(function(f){ return trialFieldHtml(f, vals[f[0]]); }).join("") + "</div></fieldset>";
+    }).join("");
+    document.getElementById("trialResultFields").innerHTML = TRIAL_RESULT.map(function(f){ return trialFieldHtml(f, vals[f[0]]); }).join("");
+    renderTrialRows(t.a || {}, t.b || {});
+  }
+
+  function renderTrialRows(a, b){
+    // Values typed for another operation are kept, so switching back and forth loses nothing.
+    var keep = trialRowCache;
+    document.querySelectorAll("#trialCmpBody input").forEach(function(i){ if (!i.readOnly) keep[i.id] = i.value; });
+    document.getElementById("trialCmpBody").innerHTML = TRIAL_ROWS.filter(trialRowApplies).map(function(r){
+      function cell(side, src){
+        var id = "trial_" + r[0] + "_" + side;
+        var aria = ' aria-label="' + escapeHtml(r[1] + (side === "a" ? " (atual)" : " (ensaio)")) + '"';
+        if (r[5] === "calc") return '<td><input id="' + id + '" class="trial-calc" readonly tabindex="-1"' + aria + " /></td>";
+        var v = keep[id] !== undefined ? keep[id] : (src[r[0]] != null ? src[r[0]] : (r[0] === "arestas" ? "1" : ""));
+        return '<td><input id="' + id + '" type="text"' + (TEXT_ROWS[r[0]] ? "" : ' inputmode="decimal"') + (r[3] ? " required" : "") +
+          ' value="' + escapeHtml(String(v)) + '"' + (r[0] === "marca" && side === "b" ? ' placeholder="Kennametal"' : "") + aria + " /></td>";
+      }
+      return "<tr><th scope=\"row\">" + escapeHtml(r[1]) + (r[3] ? ' <span class="req">*</span>' : "") +
+        (r[2] ? ' <span class="hint-inline">' + escapeHtml(r[2]) + "</span>" : "") + "</th>" + cell("a", a) + cell("b", b) + "</tr>";
+    }).join("");
+    var kind = document.getElementById("trialKind"), cur = kind.value;
+    kind.innerHTML = '<option value="">Escolher…</option>' + TRIAL_OPNAMES[trialOp].map(function(o){
+      return '<option' + (o === cur ? " selected" : "") + ">" + escapeHtml(o) + "</option>";
+    }).join("");
+    document.querySelectorAll("#trialOpSeg button").forEach(function(btn){ btn.classList.toggle("active", btn.dataset.val === trialOp); });
+    calcTrial();
+  }
+
+  // Speed, feed, removal rate, estimated power and tool cost per part for one side ("a" | "b").
+  function calcTrialSide(s){
+    var kc = trialNum("kc") || TRIAL_KC[trialStr("iso")] || NaN;
+    var vc = trialNum("vc_" + s), D = trialOp === "torn" ? trialNum("dp_" + s) : trialNum("d_" + s);
+    var S = 1000 * vc / (Math.PI * D), F, Q, P;
+    if (trialOp === "fres"){
+      F = trialNum("fz_" + s) * trialNum("z_" + s) * S;
+      Q = trialNum("ap_" + s) * trialNum("ae_" + s) * F / 1000;
+      P = trialNum("ap_" + s) * trialNum("ae_" + s) * F * kc / 6e7;
+    } else if (trialOp === "torn"){
+      F = trialNum("fn_" + s) * S;
+      Q = vc * trialNum("ap_" + s) * trialNum("fn_" + s);
+      P = Q * kc / 6e4;
+    } else {
+      F = trialNum("fn_" + s) * S;
+      Q = D * trialNum("fn_" + s) * vc / 4;
+      P = Q * kc / 6e4;
+    }
+    var edges = trialNum("arestas_" + s) || 1;
+    return { S:S, F:F, Q:Q, P:P, cost: trialNum("preco_" + s) / (edges * trialNum("vida_" + s)), t: trialNum("tciclo_" + s) };
+  }
+
+  function calcTrial(){
+    var a = calcTrialSide("a"), b = calcTrialSide("b");
+    ["a", "b"].forEach(function(s){
+      var x = s === "a" ? a : b;
+      if (trialEl("s_" + s)) trialEl("s_" + s).value = trialFmt(x.S);
+      if (trialEl("f_" + s)) trialEl("f_" + s).value = trialFmt(x.F);
+    });
+    function row(k, x, y, d){ return '<span class="k">' + k + '</span><span class="v">' + trialFmt(x, d) + '</span><span class="v hot">' + trialFmt(y, d) + "</span>"; }
+    document.getElementById("trialResult").innerHTML = '<span></span><span class="h">Atual</span><span class="h">Ensaio</span>' +
+      row("S (rpm)", a.S, b.S) + row("F (mm/min)", a.F, b.F) + row("Remoção (cm³/min)", a.Q, b.Q, 1) +
+      row("Potência est. (kW)", a.P, b.P, 2) + row("Ferramenta €/peça", a.cost, b.cost, 2) + row("Ciclo (min/peça)", a.t, b.t, 1);
+    var gain = (a.t / b.t - 1) * 100, lote = trialNum("lote"), saved = (a.t - b.t) * lote / 60;
+    document.getElementById("trialGain").textContent = isFinite(gain) ? (gain >= 0 ? "+" : "") + trialFmt(gain) + " %" : "—";
+    document.getElementById("trialGainText").textContent = isFinite(gain)
+      ? "produtividade com a proposta" + (lote > 0 && isFinite(saved) ? " · " + trialFmt(saved, 1) + " h poupadas em " + trialFmt(lote) + " peças" : "")
+      : "preenche Vc, avanços, diâmetro e tempos de ciclo para ver o ganho";
+    var smax = trialNum("smax"), pmax = trialNum("pmax"), msgs = [];
+    [["atual", a], ["ensaio", b]].forEach(function(p){
+      if (isFinite(p[1].S) && smax > 0 && p[1].S > smax) msgs.push(["warn", "S do " + p[0] + " (" + trialFmt(p[1].S) + " rpm) acima da rotação máxima da máquina."]);
+      if (isFinite(p[1].P) && pmax > 0 && p[1].P > pmax * 0.8) msgs.push(["warn", "Potência estimada do " + p[0] + " acima de 80 % do spindle."]);
+    });
+    if (isFinite(a.cost) && isFinite(b.cost)) msgs.push([b.cost <= a.cost ? "ok" : "warn", "Custo de ferramenta por peça " + (b.cost <= a.cost ? "desce " : "sobe ") + trialFmt(Math.abs(b.cost - a.cost), 2) + " €."]);
+    document.getElementById("trialMsgs").innerHTML = msgs.map(function(m){ return '<li class="' + m[0] + '">' + escapeHtml(m[1]) + "</li>"; }).join("");
+    return { a:a, b:b, gain:gain };
+  }
+
+  // Required fields still empty (number fields must be > 0), in form order.
+  function trialMissing(){
+    return Array.prototype.filter.call(document.querySelectorAll("#trialModalOverlay [required]"), function(e){
+      var v = String(e.value).trim();
+      if (!v) return true;
+      if (e.getAttribute("inputmode") === "decimal"){ var n = parseFloat(v.replace(",", ".")); return !(n > 0); }
+      return false;
+    });
+  }
+  function trialFieldName(e){
+    if (e.getAttribute("aria-label")) return e.getAttribute("aria-label");
+    var lab = e.id && document.querySelector('label[for="' + e.id + '"]');
+    return lab ? lab.firstChild.textContent.trim() : e.id;
+  }
+  function showTrialMissing(list){
+    document.querySelectorAll("#trialModalOverlay .is-invalid").forEach(function(e){ e.classList.remove("is-invalid"); });
+    var box = document.getElementById("trialMissing");
+    if (!list.length){ box.hidden = true; return; }
+    list.forEach(function(e){ e.classList.add("is-invalid"); });
+    box.hidden = false;
+    box.innerHTML = "<strong>Faltam " + list.length + " campo" + (list.length > 1 ? "s" : "") + " obrigatório" + (list.length > 1 ? "s" : "") + ":</strong> " +
+      list.map(function(e){ return '<button type="button" class="link-btn" data-go="' + escapeHtml(e.id) + '">' + escapeHtml(trialFieldName(e)) + "</button>"; }).join(", ");
+  }
+
+  function readTrial(){
+    var fields = {}, a = {}, b = {};
+    TRIAL_SECTIONS.forEach(function(sec){ sec[1].forEach(function(f){ fields[f[0]] = trialStr(f[0]); }); });
+    TRIAL_RESULT.forEach(function(f){ fields[f[0]] = trialStr(f[0]); });
+    ["contacto", "peca", "lote", "notas"].forEach(function(k){ fields[k] = trialStr(k); });
+    fields.kind = document.getElementById("trialKind").value;
+    TRIAL_ROWS.filter(trialRowApplies).forEach(function(r){
+      if (r[5] === "calc") return;
+      a[r[0]] = trialStr(r[0] + "_a"); b[r[0]] = trialStr(r[0] + "_b");
+    });
+    var c = calcTrial();
+    function round(x, d){ return isFinite(x) ? Math.round(x * Math.pow(10, d)) / Math.pow(10, d) : null; }
+    return { op:trialOp, fields:fields, a:a, b:b,
+      calc:{ sA:round(c.a.S, 0), sB:round(c.b.S, 0), fA:round(c.a.F, 0), fB:round(c.b.F, 0), gain:round(c.gain, 1) } };
+  }
+
+  // New trial for a client: reuse the machine, coolant and material of that client's last trial.
+  function lastTrialFields(cid){
+    var best = null;
+    Object.keys(meetings).forEach(function(id){
+      var m = meetings[id];
+      if (m.trial && m.clientId === cid && id !== editingTrialId && (!best || (m.date || "") > (best.date || ""))) best = m;
+    });
+    return best ? best.trial.fields || {} : null;
+  }
+  function prefillTrialFromClient(){
+    if (editingTrialId) return;
+    var prev = lastTrialFields(document.getElementById("trialClient").value);
+    if (!prev) return;
+    TRIAL_SECTIONS.forEach(function(sec){ sec[1].forEach(function(f){
+      var e = trialEl(f[0]);
+      if (e && !String(e.value).trim() && prev[f[0]]) e.value = prev[f[0]];
+    }); });
+    calcTrial();
+  }
+
+  // ---------- trial report as PDF ----------
+  // Builds a printable page from what is in the form (a draft too) and opens the browser's print
+  // dialog, where "Guardar como PDF" saves it; on phones the share/print sheet does the same.
+  // Everything is made on the device. The file name suggested by the browser is the page title.
+  function trialOptionText(f, v){
+    if (f[3] !== "select" || !v) return v;
+    var hit = f[4].filter(function(o){ return Array.isArray(o) && o[0] === v; })[0];
+    return hit ? hit[1] : v;
+  }
+  function buildTrialReport(){
+    var t = readTrial(), c = calcTrial(), f = t.fields, missing = trialMissing().length;
+    var client = clients[document.getElementById("trialClient").value], proj = projects[document.getElementById("trialProject").value];
+    var date = document.getElementById("trialDate").value;
+    function esc(v){ return escapeHtml(v == null || v === "" ? "—" : String(v)); }
+    function pairs(list){
+      return "<dl class=\"pr-grid\">" + list.filter(function(p){ return p[1]; }).map(function(p){
+        return "<div><dt>" + escapeHtml(p[0]) + "</dt><dd>" + esc(p[1]) + "</dd></div>";
+      }).join("") + "</dl>";
+    }
+    function section(title, body){ return "<section class=\"pr-section\"><h2>" + escapeHtml(title) + "</h2>" + body + "</section>"; }
+    var h = "<header class=\"pr-head\"><img src=\"brand/logo-simbolo.svg\" alt=\"\" width=\"28\" height=\"28\" />" +
+      "<div><h1>Relatório de ensaio de ferramenta</h1><p>" + esc(client ? client.name : "Sem cliente") + " · " + esc(validIso(date) ? formatDateShort(date) : date) + "</p></div></header>";
+    if (missing) h += "<p class=\"pr-draft\">Rascunho: faltam " + missing + " campo" + (missing > 1 ? "s" : "") + " obrigatório" + (missing > 1 ? "s" : "") + ".</p>";
+    h += section("Ensaio", pairs([["Cliente", client ? client.name : ""], ["Projeto", proj ? proj.name : ""], ["Data", validIso(date) ? formatDateShort(date) : ""],
+      ["Contacto", f.contacto], ["Peça", f.peca], ["Operação", TRIAL_OPS[t.op] + (f.kind ? " · " + f.kind : "")], ["Peças por lote", f.lote]]));
+    TRIAL_SECTIONS.forEach(function(sec){
+      h += section(sec[0], pairs(sec[1].map(function(x){ return [x[1] + (x[3] === "number" && x[4] ? " (" + x[4] + ")" : ""), trialOptionText(x, f[x[0]])]; })));
+    });
+    var rows = TRIAL_ROWS.filter(trialRowApplies).map(function(r){
+      var a = r[5] === "calc" ? trialStr(r[0] + "_a") : t.a[r[0]], b = r[5] === "calc" ? trialStr(r[0] + "_b") : t.b[r[0]];
+      if (!a && !b) return "";
+      return "<tr><th>" + escapeHtml(r[1]) + (r[2] ? " <span>" + escapeHtml(r[2]) + "</span>" : "") + "</th><td>" + esc(a) + "</td><td>" + esc(b) + "</td></tr>";
+    }).join("");
+    h += section("Ferramenta e parâmetros de corte", "<table class=\"pr-table\"><thead><tr><th></th><th>Atual (concorrente)</th><th>Ensaio (proposta)</th></tr></thead><tbody>" + rows + "</tbody></table>");
+    function n(v, d){ return trialFmt(v, d); }
+    var res = [["Rotação S (rpm)", n(c.a.S), n(c.b.S)], ["Avanço F (mm/min)", n(c.a.F), n(c.b.F)], ["Remoção (cm³/min)", n(c.a.Q, 1), n(c.b.Q, 1)],
+      ["Potência estimada (kW)", n(c.a.P, 2), n(c.b.P, 2)], ["Ferramenta (€/peça)", n(c.a.cost, 2), n(c.b.cost, 2)], ["Ciclo (min/peça)", n(c.a.t, 1), n(c.b.t, 1)]];
+    h += section("Resultado calculado", "<div class=\"pr-result\"><table class=\"pr-table\"><thead><tr><th></th><th>Atual</th><th>Ensaio</th></tr></thead><tbody>" +
+      res.map(function(r){ return "<tr><th>" + r[0] + "</th><td>" + r[1] + "</td><td>" + r[2] + "</td></tr>"; }).join("") + "</tbody></table>" +
+      "<div class=\"pr-gain\"><strong>" + escapeHtml(document.getElementById("trialGain").textContent) + "</strong><span>" + escapeHtml(document.getElementById("trialGainText").textContent) + "</span></div></div>" +
+      (document.getElementById("trialMsgs").innerHTML ? "<ul class=\"pr-msgs\">" + document.getElementById("trialMsgs").innerHTML + "</ul>" : ""));
+    h += section("Resultado do ensaio", pairs(TRIAL_RESULT.map(function(x){ return [x[1] + (x[3] === "number" && x[4] ? " (" + x[4] + ")" : ""), trialOptionText(x, f[x[0]])]; })) +
+      (f.notas ? "<h3>Notas</h3><p class=\"pr-notes\">" + escapeHtml(f.notas) + "</p>" : ""));
+    h += "<footer class=\"pr-foot\">Valores S, F, remoção e potência calculados a partir dos dados registados (kc1 " + esc(trialStr("kc") || TRIAL_KC[f.iso]) + " N/mm²). Gerado com Nuvanea a " + formatDateShort(todayStr()) + ".</footer>";
+    return { html:h, title:"Ensaio " + (client ? client.name + " " : "") + (validIso(date) ? date : "") + (t.b.ref ? " " + t.b.ref : "") };
+  }
+  function printTrialReport(){
+    var r = buildTrialReport(), box = document.getElementById("printReport"), oldTitle = document.title;
+    box.innerHTML = r.html;
+    document.body.classList.add("print-trial");
+    document.title = r.title.replace(/[\\/:*?"<>|]+/g, "-").trim();
+    function done(){
+      document.body.classList.remove("print-trial");
+      document.title = oldTitle;
+      box.innerHTML = "";
+      window.removeEventListener("afterprint", done);
+    }
+    window.addEventListener("afterprint", done);
+    // The logo must be loaded before the print snapshot is taken.
+    var img = box.querySelector("img");
+    function go(){ window.print(); }
+    if (img && !img.complete){ img.onload = img.onerror = go; } else go();
+  }
+
+  function openTrialModal(id, presetDate){
+    editingTrialId = id && meetings[id] && meetings[id].trial ? id : null;
+    var m = editingTrialId ? meetings[editingTrialId] : null, t = m ? m.trial : {};
+    trialOp = TRIAL_OPS[t.op] ? t.op : "fres";
+    document.getElementById("trialModalTitle").textContent = m ? "Ensaio de ferramenta" : "Novo ensaio de ferramenta";
+    populateClientSelect("trialClient", m ? m.clientId : activeClientFilter);
+    populateProjectSelect("trialProject", "trialClient", m ? m.projectId : null);
+    document.getElementById("trialDate").value = m ? (m.date || todayStr()) : (validIso(presetDate) ? presetDate : todayStr());
+    var f = t.fields || {};
+    trialEl("contacto").value = f.contacto || ""; trialEl("peca").value = f.peca || "";
+    trialEl("lote").value = f.lote || ""; trialEl("notas").value = f.notas || "";
+    document.getElementById("trialKind").innerHTML = f.kind ? "<option selected>" + escapeHtml(f.kind) + "</option>" : "";
+    document.getElementById("trialCmpBody").innerHTML = "";
+    trialRowCache = {};
+    renderTrialForm(t);
+    if (!trialStr("kc") && trialStr("iso")) trialEl("kc").value = TRIAL_KC[trialStr("iso")];
+    showTrialMissing([]);
+    var del = document.getElementById("deleteTrialBtn");
+    del.hidden = !m; resetConfirm(del, "Eliminar");
+    document.getElementById("trialModalOverlay").hidden = false;
+    if (!m) prefillTrialFromClient();
+  }
+  function closeTrialModal(){
+    document.getElementById("trialModalOverlay").hidden = true;
+    editingTrialId = null;
+  }
+
+  // complete=true checks every required field first; a draft is saved as it is.
+  function saveTrial(complete){
+    var missing = trialMissing();
+    if (complete && missing.length){ showTrialMissing(missing); missing[0].focus(); return false; }
+    var t = readTrial();
+    t.complete = !missing.length;
+    var refB = t.b.ref, f = t.fields;
+    var summary = f.conclusao ? "Ensaio " + f.conclusao.toLowerCase() + (refB ? ": " + refB : "") + (t.b.marca ? " (" + t.b.marca + ")" : "") +
+      (t.a.ref ? " vs " + t.a.ref : "") + (t.calc.gain != null ? " · produtividade " + (t.calc.gain >= 0 ? "+" : "") + String(t.calc.gain).replace(".", ",") + " %" : "") : "";
+    var old = editingTrialId ? meetings[editingTrialId] : null;
+    var actions = old ? (old.actions || []) : [];
+    if (f.proximo && !actions.some(function(x){ return x.text === f.proximo; })) actions = actions.concat([{ id:genId(), text:f.proximo, done:false }]);
+    var payload = {
+      title: "Ensaio " + TRIAL_OPS[t.op].toLowerCase() + (refB ? " · " + refB : ""),
+      clientId: document.getElementById("trialClient").value || null,
+      projectId: document.getElementById("trialProject").value || null,
+      date: document.getElementById("trialDate").value || todayStr(),
+      time: old && old.time ? old.time : "",
+      agenda: old ? old.agenda || "" : "",
+      notes: f.notas, summary: summary, actions: actions, trial: t, updatedAt: Date.now()
+    };
+    if (old) meetings[editingTrialId] = Object.assign({}, old, payload);
+    else { payload.createdAt = Date.now(); meetings[genId()] = payload; }
+    saveStore(); closeTrialModal(); render();
+    return true;
+  }
+
+  function wireTrialModal(){
+    var ov = document.getElementById("trialModalOverlay");
+    document.getElementById("addTrialBtn").addEventListener("click", function(){ openTrialModal(null); });
+    document.getElementById("trialOpSeg").addEventListener("click", function(e){
+      var btn = e.target.closest("button");
+      if (!btn || btn.dataset.val === trialOp) return;
+      trialOp = btn.dataset.val;
+      var maq = trialEl("maquina"), cone = trialEl("cone");
+      if (trialOp === "torn"){
+        if (maq && /^Centro|^Fresadora/.test(maq.value)) maq.value = "Torno CNC";
+        if (cone && /^(BT40|SK40|HSK|CAT40)/.test(cone.value)) cone.value = "VDI 40";
+      } else {
+        if (maq && /^Torno/.test(maq.value)) maq.value = "Centro de maquinação 3 eixos";
+        if (cone && cone.value === "VDI 40") cone.value = "BT40";
+      }
+      renderTrialRows({}, {});
+      showTrialMissing([]);
+    });
+    ov.addEventListener("input", function(e){ e.target.classList.remove("is-invalid"); calcTrial(); });
+    ov.addEventListener("change", function(e){
+      if (e.target.id === "trial_iso" && TRIAL_KC[e.target.value]) trialEl("kc").value = TRIAL_KC[e.target.value];
+      if (e.target.id === "trialClient"){ populateProjectSelect("trialProject", "trialClient", null); prefillTrialFromClient(); }
+      e.target.classList.remove("is-invalid");
+      calcTrial();
+    });
+    document.getElementById("trialMissing").addEventListener("click", function(e){
+      var go = e.target.dataset && e.target.dataset.go;
+      if (go && document.getElementById(go)){ document.getElementById(go).focus(); document.getElementById(go).scrollIntoView({ block:"center" }); }
+    });
+    document.getElementById("saveTrialBtn").addEventListener("click", function(){ saveTrial(true); });
+    document.getElementById("draftTrialBtn").addEventListener("click", function(){ saveTrial(false); });
+    document.getElementById("pdfTrialBtn").addEventListener("click", printTrialReport);
+    document.getElementById("cancelTrialBtn").addEventListener("click", closeTrialModal);
+    document.getElementById("deleteTrialBtn").addEventListener("click", function(){
+      var btn = this;
+      if (btn.dataset.confirming === "1"){ if (editingTrialId) delete meetings[editingTrialId]; saveStore(); closeTrialModal(); render(); }
+      else { btn.dataset.confirming = "1"; btn.textContent = "Confirmar eliminação?"; btn.classList.add("confirming"); }
+    });
+    ov.addEventListener("click", function(e){ if (e.target === ov) closeTrialModal(); });
+  }
+
+  function openMeetingModal(id, presetDate, presetClient){
+    if (id && meetings[id] && meetings[id].trial){ openTrialModal(id); return; }
     editingMeetingId = id || null;
     var overlay = document.getElementById("meetingModalOverlay");
     var title = document.getElementById("meetingModalTitle");
@@ -2748,7 +3282,7 @@
       document.getElementById("meetingAgenda").value = m.agenda || "";
       document.getElementById("meetingNotes").value = m.notes || "";
       document.getElementById("meetingSummary").value = m.summary || "";
-      actionsDraft = (m.actions || []).map(function(a){ return { id:a.id, text:a.text, done:!!a.done }; });
+      actionsDraft = meetingActions(id);
       deleteBtn.hidden = false;
       resetConfirm(deleteBtn, "Eliminar");
     } else {
@@ -2756,7 +3290,7 @@
       document.getElementById("meetingTitle").value = "";
       document.getElementById("meetingDate").value = validIso(presetDate) ? presetDate : todayStr();
       document.getElementById("meetingTime").value = "";
-      populateClientSelect("meetingClient", activeClientFilter);
+      populateClientSelect("meetingClient", presetClient || activeClientFilter);
       populateProjectSelect("meetingProject", "meetingClient", null);
       document.getElementById("meetingAgenda").value = "";
       document.getElementById("meetingNotes").value = "";
@@ -3162,6 +3696,7 @@
     sectors.forEach(function(s){ var o = document.createElement("option"); o.value = s; dl.appendChild(o); });
     renderClientLocationButton();
     renderClientColorPicker();
+    renderClientHistory(editingClientId);
     var del = document.getElementById("deleteClientBtn");
     del.hidden = !editingClientId;
     resetConfirm(del, "Eliminar");
@@ -3241,7 +3776,7 @@
   // open task deadlines and project stages. Overdue ones show on top when the range includes today.
   var agendaStart = null;
   var AGENDA_WD = ["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
-  var AGENDA_KIND = { reuniao:"Reunião", visita:"Visita", tarefa:"Prazo", etapa:"Etapa" };
+  var AGENDA_KIND = { reuniao:"Reunião", visita:"Visita", ensaio:"Ensaio", tarefa:"Prazo", etapa:"Etapa" };
   function validTime(s){ return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(s || "")); }
 
   function agendaItemsFor(date){
@@ -3251,7 +3786,7 @@
       if (m.date !== date) return;
       var isVisit = !!m.visit;
       items.push({
-        kind: isVisit ? "visita" : "reuniao", time: validTime(m.time) ? m.time : "",
+        kind: isVisit ? "visita" : (m.trial ? "ensaio" : "reuniao"), time: validTime(m.time) ? m.time : "",
         order: isVisit ? (m.visit.order || 0) : 0, title: m.title, clientId: m.clientId,
         done: isVisit ? !!m.visit.done : false,
         open: function(){ openMeetingModal(id); }
@@ -3271,7 +3806,7 @@
           open:function(){ openProjectModal(pid); } });
       });
     });
-    var rank = { reuniao:0, visita:0, tarefa:1, etapa:2 };
+    var rank = { reuniao:0, visita:0, ensaio:0, tarefa:1, etapa:2 };
     items.sort(function(a, b){
       if (a.time && b.time && a.time !== b.time) return a.time < b.time ? -1 : 1;
       if (!!a.time !== !!b.time) return a.time ? -1 : 1;
@@ -3413,7 +3948,8 @@
   }
 
   // Road distances and times come from OSRM (OpenStreetMap routing, router.project-osrm.org).
-  // Only the visits' coordinates are sent — never client names. Offline or on error the plan
+  // Only coordinates are sent (visits, and your position or the km report's starting point when
+  // used) — never client names. Offline or on error the plan
   // falls back to straight-line distances and says so.
   var OSRM = "https://router.project-osrm.org/";
   var roadCache = {};
@@ -3506,7 +4042,7 @@
   }
   function removeVisit(id){
     var m = meetings[id];
-    var hasContent = m.notes || m.summary || m.agenda || (m.actions && m.actions.length);
+    var hasContent = m.notes || m.summary || m.agenda || meetingActionIds(id).length;
     if (hasContent && !window.confirm("Esta visita tem notas. Retirar do plano e apagar as notas?")) return;
     delete meetings[id];
     renumberVisits(visitIdsFor(visitsDay));
@@ -3878,6 +4414,7 @@
       if (t.status === "doing") extra.push("em curso");
       if (validIso(t.due)) extra.push(t.due < today ? "atrasada desde " + formatDateShort(t.due) : "prazo " + formatDateShort(t.due));
       if (t.priority === "alta") extra.push("prioridade alta");
+      if (t.meetingId && meetings[t.meetingId]) extra.push("da reunião de " + formatDateShort(meetings[t.meetingId].date));
       briefItem(ol, t.title || "Tarefa", extra.join(" · "), "is-task" + (validIso(t.due) && t.due < today ? " is-late" : ""),
         function(){ goFromBrief(function(){ openTaskModal(id); }); });
     });
@@ -4242,10 +4779,355 @@
       meetings = parsed.meetings || {};
       projects = parsed.projects || {};
       expenses = parsed.expenses || {};
+      migrateMeetingActions();
       saveStore();
       render();
     };
     reader.readAsText(file);
+  }
+
+  // ---------- shared: accent-free matching and small list rows ----------
+  function foldText(s){ return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+  function hitRow(list, title, meta, open, cls){
+    var b = el("button", "hit-row" + (cls ? " " + cls : ""));
+    b.type = "button";
+    var t = el("span", "hit-title"); t.textContent = title || "—"; b.appendChild(t);
+    if (meta){ var m = el("span", "hit-meta"); m.textContent = meta; b.appendChild(m); }
+    b.addEventListener("click", open);
+    list.appendChild(b);
+    return b;
+  }
+  function hideOverlay(id){ var o = document.getElementById(id); if (o) o.hidden = true; }
+
+  // ---------- client sheet: everything about one client ----------
+  // Shown under the client's details: open tasks, next meetings and visits, the latest
+  // contacts, projects and this year's expenses, each one tap away.
+  function renderClientHistory(cid){
+    var box = document.getElementById("clientHistory");
+    box.innerHTML = "";
+    box.hidden = !cid;
+    if (!cid) return;
+    var today = todayStr(), year = today.slice(0, 4);
+    box.appendChild(el("h3", "client-history-title", "Histórico do cliente"));
+    var quick = el("div", "client-history-quick");
+    [["+ Tarefa", function(){ closeClientModal(); openTaskModal(null, null, { clientId:cid }); }],
+     ["+ Reunião", function(){ closeClientModal(); openMeetingModal(null, null, cid); }]].forEach(function(q){
+      var b = el("button", "btn btn-ghost btn-sm", q[0]); b.type = "button"; b.addEventListener("click", q[1]); quick.appendChild(b);
+    });
+    box.appendChild(quick);
+    var any = false;
+    function section(title, ids, row){
+      if (!ids.length) return;
+      any = true;
+      box.appendChild(el("h4", "client-history-sub", title + " · " + ids.length));
+      var list = el("div", "hit-list");
+      ids.forEach(function(id){ row(list, id); });
+      box.appendChild(list);
+    }
+    function go(open){ return function(){ closeClientModal(); open(); }; }
+    var open = Object.keys(tasks).filter(function(id){ return tasks[id].clientId === cid && tasks[id].status !== "done"; })
+      .sort(function(a, b){ return String(tasks[a].due || "9999") < String(tasks[b].due || "9999") ? -1 : 1; });
+    section("Em aberto", open, function(list, id){
+      var t = tasks[id], late = validIso(t.due) && t.due < today;
+      hitRow(list, t.title, validIso(t.due) ? (late ? "atrasada desde " : "prazo ") + formatDateShort(t.due) : "sem prazo",
+        go(function(){ openTaskModal(id); }), late ? "is-late" : "");
+    });
+    var mine = Object.keys(meetings).filter(function(id){ return meetings[id].clientId === cid; });
+    function isUpcoming(m){ return validIso(m.date) && m.date >= today && !(m.visit && m.visit.done); }
+    var next = mine.filter(function(id){ return isUpcoming(meetings[id]); })
+      .sort(function(a, b){ return (meetings[a].date + (meetings[a].time || "")) < (meetings[b].date + (meetings[b].time || "")) ? -1 : 1; });
+    section("Próximas", next, function(list, id){
+      var m = meetings[id];
+      hitRow(list, m.title, (m.visit ? "Visita · " : "") + formatDateShort(m.date) + (validTime(m.time) ? " · " + m.time : ""), go(function(){ openMeetingModal(id); }));
+    });
+    var past = mine.filter(function(id){ return !isUpcoming(meetings[id]); })
+      .sort(function(a, b){ return String(meetings[a].date) < String(meetings[b].date) ? 1 : -1; });
+    var shown = past.slice(0, 6);
+    section("Últimos contactos", shown, function(list, id){
+      var m = meetings[id], first = String(m.summary || m.notes || "").split(/\r?\n/)[0];
+      hitRow(list, m.title, formatDateShort(m.date) + (first ? " · " + first.slice(0, 80) : ""), go(function(){ openMeetingModal(id); }));
+    });
+    if (past.length > shown.length) box.appendChild(el("p", "hint", "E mais " + (past.length - shown.length) + " em Reuniões."));
+    var projs = Object.keys(projects).filter(function(id){ return projects[id].clientId === cid; })
+      .sort(function(a, b){ return (projects[a].status === "concluido") - (projects[b].status === "concluido"); });
+    section("Projetos", projs, function(list, id){
+      var p = projects[id];
+      hitRow(list, p.name, PROJECT_STATUS_LABEL[p.status] || "Ativo", go(function(){ openProjectModal(id); }));
+    });
+    var spent = Object.keys(expenses).filter(function(id){ return expenses[id].clientId === cid && String(expenses[id].date || "").slice(0, 4) === year; });
+    if (spent.length){
+      any = true;
+      var total = spent.reduce(function(s, id){ return s + (Number(expenses[id].amount) || 0); }, 0);
+      box.appendChild(el("p", "client-history-expenses", spent.length + " despesa" + (spent.length > 1 ? "s" : "") + " em " + year + " · " + formatCurrency(total)));
+    }
+    if (!any) box.appendChild(el("p", "hint", "Ainda sem tarefas, reuniões, projetos ou despesas com este cliente."));
+  }
+
+  // ---------- search across everything ----------
+  function searchSources(){
+    var out = [];
+    function add(group, id, title, date, meta, fields, open){ out.push({ group:group, id:id, title:title, date:date || "", meta:meta, text:foldText([title].concat(fields).join(" \n ")), fields:fields, open:open }); }
+    Object.keys(clients).forEach(function(id){
+      var c = clients[id];
+      add("Clientes", id, c.name, "", [c.contact, c.address].filter(Boolean).join(" · "), [c.contact, c.phone, c.email, c.nif, c.sector, c.address, c.notes], function(){ openClientModal(id); });
+    });
+    Object.keys(tasks).forEach(function(id){
+      var t = tasks[id];
+      add("Tarefas", id, t.title, t.due, [clientName(t.clientId), t.status === "done" ? "concluída" : (validIso(t.due) ? "prazo " + formatDateShort(t.due) : "")].filter(Boolean).join(" · "),
+        [t.notes].concat((t.points || []).map(function(p){ return p.text; })), function(){ openTaskModal(id); });
+    });
+    Object.keys(meetings).forEach(function(id){
+      var m = meetings[id];
+      add(m.visit ? "Visitas" : "Reuniões", id, m.title, m.date, [clientName(m.clientId), validIso(m.date) ? formatDateShort(m.date) : ""].filter(Boolean).join(" · "),
+        [m.agenda, m.notes, m.summary].concat((m.actions || []).map(function(a){ return a.text; })), function(){ openMeetingModal(id); });
+    });
+    Object.keys(projects).forEach(function(id){
+      var p = projects[id];
+      add("Projetos", id, p.name, p.updatedAt ? new Date(p.updatedAt).toISOString().slice(0, 10) : "", [clientName(p.clientId), PROJECT_STATUS_LABEL[p.status] || ""].filter(Boolean).join(" · "),
+        [p.description].concat((p.schedule || []).map(function(s){ return s && s.name; })), function(){ openProjectModal(id); });
+    });
+    Object.keys(expenses).forEach(function(id){
+      var x = expenses[id];
+      add("Despesas", id, x.description || x.supplier || "Despesa", x.date, [validIso(x.date) ? formatDateShort(x.date) : "", formatCurrency(Number(x.amount) || 0), clientName(x.clientId)].filter(Boolean).join(" · "),
+        [x.supplier, x.description, x.docNumber, x.nif], function(){ openExpenseModal(id); });
+    });
+    return out;
+  }
+  var SEARCH_ORDER = ["Clientes", "Tarefas", "Reuniões", "Visitas", "Projetos", "Despesas"];
+  function runSearch(){
+    var q = document.getElementById("searchInput").value, box = document.getElementById("searchResults");
+    box.innerHTML = "";
+    var words = foldText(q).split(/\s+/).filter(function(w){ return w.length > 0; });
+    if (!words.length || foldText(q).trim().length < 2){ box.appendChild(el("p", "hint", "Procura em clientes, tarefas, reuniões, visitas, projetos e despesas — títulos, notas, resumos, fornecedores…")); return; }
+    var hits = searchSources().filter(function(s){ return words.every(function(w){ return s.text.indexOf(w) >= 0; }); });
+    if (!hits.length){ box.appendChild(el("p", "hint", "Nada encontrado para «" + q.trim() + "».")); return; }
+    SEARCH_ORDER.forEach(function(g){
+      var group = hits.filter(function(h){ return h.group === g; }).sort(function(a, b){ return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
+      if (!group.length) return;
+      box.appendChild(el("h3", "search-group", g + " · " + group.length));
+      var list = el("div", "hit-list");
+      group.slice(0, 8).forEach(function(h){
+        // Show where the word was found when it is not in the title.
+        var snippet = "";
+        if (foldText(h.title).indexOf(words[0]) < 0){
+          var f = h.fields.filter(function(x){ return x && foldText(x).indexOf(words[0]) >= 0; })[0];
+          if (f){ var flat = String(f).replace(/\s+/g, " "), at = foldText(flat).indexOf(words[0]); snippet = (at > 30 ? "…" : "") + flat.slice(Math.max(0, at - 30), at + 50) + (at + 50 < flat.length ? "…" : ""); }
+        }
+        hitRow(list, h.title, [h.meta, snippet].filter(Boolean).join(" — "), function(){ closeSearch(); h.open(); });
+      });
+      if (group.length > 8) list.appendChild(el("p", "hint", "E mais " + (group.length - 8) + ". Escreve mais palavras para afinar."));
+      box.appendChild(list);
+    });
+  }
+  function openSearch(){
+    document.getElementById("searchModalOverlay").hidden = false;
+    var input = document.getElementById("searchInput");
+    input.select();
+    runSearch();
+    setTimeout(function(){ input.focus(); }, 0);
+  }
+  function closeSearch(){ hideOverlay("searchModalOverlay"); }
+
+  // ---------- "+ Novo" on Início: choose what to create ----------
+  function openCreateMenu(){ document.getElementById("createModalOverlay").hidden = false; }
+  function createFromMenu(kind){
+    hideOverlay("createModalOverlay");
+    if (kind === "task") openTaskModal(null);
+    else if (kind === "meeting") openMeetingModal(null);
+    else if (kind === "expense") openExpenseModal(null);
+    else if (kind === "client") openClientModal(null);
+    else if (kind === "visit"){
+      var sel = document.getElementById("visitsClientSelect");
+      document.getElementById("visitsTitle").scrollIntoView({ block:"start", behavior:"smooth" });
+      setTimeout(function(){ sel.focus(); }, 300);
+    }
+  }
+
+  // ---------- repeating tasks ----------
+  var REPEAT_LABEL = { w1:"todas as semanas", w2:"de 2 em 2 semanas", m1:"todos os meses" };
+  function addRepeat(iso, rule){
+    var p = iso.split("-").map(Number), d;
+    if (rule === "m1"){
+      d = new Date(p[0], p[1], 1); // first day of next month
+      var last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      d.setDate(Math.min(p[2], last));
+    } else {
+      d = new Date(p[0], p[1] - 1, p[2] + (rule === "w2" ? 14 : 7));
+    }
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  // When a repeating task is done, the next one is created once, due on the next date from today on.
+  function spawnRepeat(id){
+    var t = tasks[id];
+    if (!t || !REPEAT_LABEL[t.repeat] || t.status !== "done" || t.repeatNextId) return;
+    var today = todayStr(), due = addRepeat(validIso(t.due) ? t.due : today, t.repeat), guard = 0;
+    while (due < today && guard++ < 500) due = addRepeat(due, t.repeat);
+    var nid = genId(), now = Date.now();
+    var copy = Object.assign({}, t, { status:"todo", due:due, createdAt:now, updatedAt:now,
+      points:(t.points || []).map(function(p){ return { id:genId(), text:p.text, done:false }; }) });
+    delete copy.repeatNextId; delete copy.meetingId;
+    tasks[nid] = copy;
+    tasks[id] = Object.assign({}, t, { repeatNextId:nid, updatedAt:now });
+  }
+
+  // ---------- add to the phone's calendar (.ics with a reminder) ----------
+  function icsText(s){ return String(s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
+  function icsStamp(d){ return d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0") + "T" + String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0") + "00"; }
+  // o: { uid, title, date, time, description, location } → calendar file; a timed event warns
+  // 15 minutes before, an all-day one at 9:00 the day before.
+  function buildIcs(o){
+    var p = o.date.split("-").map(Number), lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Nuvanea//PT", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
+      "UID:" + o.uid + "@nuvanea", "DTSTAMP:" + icsStamp(new Date()), "SUMMARY:" + icsText(o.title)], trigger;
+    if (o.time){
+      var t = o.time.split(":").map(Number), start = new Date(p[0], p[1] - 1, p[2], t[0], t[1]), end = new Date(start.getTime() + 60 * 60000);
+      lines.push("DTSTART:" + icsStamp(start), "DTEND:" + icsStamp(end));
+      trigger = "-PT15M";
+    } else {
+      var next = new Date(p[0], p[1] - 1, p[2] + 1);
+      lines.push("DTSTART;VALUE=DATE:" + o.date.replace(/-/g, ""), "DTEND;VALUE=DATE:" + icsStamp(next).slice(0, 8));
+      trigger = "-PT15H";
+    }
+    if (o.description) lines.push("DESCRIPTION:" + icsText(o.description));
+    if (o.location) lines.push("LOCATION:" + icsText(o.location));
+    lines.push("BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + icsText(o.title), "TRIGGER:" + trigger, "END:VALARM", "END:VEVENT", "END:VCALENDAR");
+    return lines.join("\r\n") + "\r\n";
+  }
+  function downloadIcs(o){
+    var blob = new Blob([buildIcs(o)], { type:"text/calendar;charset=utf-8" });
+    var url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url;
+    a.download = foldText(o.title).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) + ".ics";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+  }
+  function meetingToCalendar(){
+    var title = document.getElementById("meetingTitle").value.trim(), date = document.getElementById("meetingDate").value;
+    if (!title || !validIso(date)){ alert("Escreve o título e a data da reunião primeiro."); return; }
+    var c = clients[document.getElementById("meetingClient").value];
+    downloadIcs({ uid:(editingMeetingId || genId()), title:title + (c ? " · " + c.name : ""), date:date,
+      time:validTime(document.getElementById("meetingTime").value) ? document.getElementById("meetingTime").value : "",
+      description:document.getElementById("meetingAgenda").value.trim(), location:c && c.address ? c.address : "" });
+  }
+  function taskToCalendar(){
+    var title = document.getElementById("taskTitle").value.trim(), due = document.getElementById("taskDue").value;
+    if (!title || !validIso(due)){ alert("Escreve o título e o prazo da tarefa primeiro."); return; }
+    var c = clients[document.getElementById("taskClient").value];
+    downloadIcs({ uid:(editingTaskId || genId()), title:"Prazo: " + title + (c ? " · " + c.name : ""), date:due, time:"",
+      description:document.getElementById("taskNotes").value.trim() });
+  }
+
+  // ---------- meetings list: next first, then history, by kind ----------
+  var meetingsKind = "all";
+  function meetingKindOf(m){ return m.visit ? "visit" : (m.trial ? "trial" : "meeting"); }
+
+  // ---------- km report (relatório de km) ----------
+  // For the month shown in Despesas: each day with visits done, the clients in visit order and
+  // the road km of that day — from the starting point, through the visits and back, when a
+  // starting point is set; otherwise only between visits. The starting point is kept on this
+  // device only. Road km come from OSRM like the visit plan; without it the km are straight-line
+  // and marked "≈". Visits of clients without a location are listed but add no km.
+  function kmStartKey(){ return STORAGE_KEY + ":kmstart"; }
+  function kmStart(){
+    try {
+      var s = JSON.parse(localStorage.getItem(kmStartKey()) || "null");
+      return s && isFinite(s.lat) && isFinite(s.lng) ? s : null;
+    } catch(e){ return null; }
+  }
+  function kmDays(month){
+    var days = {};
+    Object.keys(meetings).forEach(function(id){
+      var m = meetings[id];
+      if (!m.visit || !m.visit.done || !validIso(m.date) || m.date.slice(0, 7) !== month) return;
+      (days[m.date] = days[m.date] || []).push(id);
+    });
+    return Object.keys(days).sort().map(function(d){
+      return { date:d, ids:days[d].sort(function(a, b){ return (meetings[a].visit.order || 0) - (meetings[b].visit.order || 0); }) };
+    });
+  }
+  var kmRows = [], kmToken = 0;
+  function kmFmt(r){ return r.km == null ? "a calcular…" : (r.approx ? "≈ " : "") + r.km.toFixed(1).replace(".", ","); }
+  function drawKmTable(){
+    var table = document.getElementById("kmTable");
+    table.innerHTML = "";
+    if (!kmRows.length){
+      table.innerHTML = "<tbody><tr><td class=\"km-empty\">Sem visitas marcadas como feitas neste mês.</td></tr></tbody>";
+      return;
+    }
+    var html = "<thead><tr><th>Data</th><th>Visitas</th><th class=\"num\">km</th></tr></thead><tbody>";
+    var total = 0, approx = false, pending = false;
+    kmRows.forEach(function(r){
+      if (r.km == null) pending = true; else { total += r.km; approx = approx || r.approx; }
+      html += "<tr><td class=\"mono\">" + escapeHtml(formatDateShort(r.date)) + "</td><td>" + escapeHtml(r.names.join(" → ")) +
+        (r.missing ? " <span class=\"hint-inline\">(" + r.missing + " sem localização)</span>" : "") + "</td><td class=\"num mono\">" + escapeHtml(kmFmt(r)) + "</td></tr>";
+    });
+    html += "</tbody><tfoot><tr><th>Total</th><th>" + kmRows.length + " dia" + (kmRows.length > 1 ? "s" : "") + "</th><th class=\"num mono\">" +
+      (pending ? "…" : (approx ? "≈ " : "") + total.toFixed(1).replace(".", ",")) + "</th></tr></tfoot>";
+    table.innerHTML = html;
+  }
+  function renderKmReport(){
+    var token = ++kmToken, start = kmStart();
+    document.getElementById("kmIntro").textContent = "Visitas marcadas como feitas em " + document.getElementById("monthLabel").textContent + ", pela ordem do plano.";
+    document.getElementById("kmStartText").textContent = start
+      ? "Partida e regresso: " + (start.address || start.lat.toFixed(4) + ", " + start.lng.toFixed(4))
+      : "Sem ponto de partida: contam só os km entre visitas.";
+    document.getElementById("kmStartBtn").textContent = start ? "Alterar partida" : "Definir partida";
+    kmRows = kmDays(currentMonth).map(function(d){
+      var pts = d.ids.map(visitPoint).filter(Boolean);
+      return {
+        date:d.date, names:d.ids.map(function(id){ var c = visitClient(id); return c ? c.name : meetings[id].title; }),
+        missing:d.ids.length - pts.length, km:null, approx:false,
+        pts:start && pts.length ? [start].concat(pts, [start]) : pts
+      };
+    });
+    document.getElementById("kmCsvBtn").disabled = true;
+    drawKmTable();
+    var chain = Promise.resolve();
+    kmRows.forEach(function(r){
+      chain = chain.then(function(){
+        if (token !== kmToken) return;
+        if (r.pts.length < 2){ r.km = 0; drawKmTable(); return; }
+        return roadRoute(r.pts).then(function(x){ r.km = x.km; }, function(){ r.km = pathKm(r.pts); r.approx = true; })
+          .then(function(){ if (token === kmToken) drawKmTable(); });
+      });
+    });
+    chain.then(function(){ if (token === kmToken) document.getElementById("kmCsvBtn").disabled = !kmRows.length; });
+  }
+  function openKmReport(){
+    document.getElementById("kmStatus").textContent = "";
+    document.getElementById("kmModalOverlay").hidden = false;
+    renderKmReport();
+  }
+  function closeKmReport(){ document.getElementById("kmModalOverlay").hidden = true; kmToken++; }
+  function setKmStart(){
+    var s = kmStart() || {};
+    openLocationModal({
+      name:"ponto de partida", address:s.address || "", lat:s.lat, lng:s.lng,
+      onSave:function(address, lat, lng){
+        try { localStorage.setItem(kmStartKey(), JSON.stringify({ address:address, lat:lat, lng:lng })); } catch(e){}
+        renderKmReport();
+      },
+      onClear:function(){
+        try { localStorage.removeItem(kmStartKey()); } catch(e){}
+        renderKmReport();
+      }
+    });
+  }
+  function exportKmCSV(){
+    function f(v){ var s = String(v == null ? "" : v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[;"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+    var start = kmStart(), total = 0;
+    var lines = ["Data;Visitas;Km;Notas"];
+    kmRows.forEach(function(r){
+      total += r.km || 0;
+      var notes = [r.approx ? "em linha reta" : "", r.missing ? r.missing + " sem localização" : ""].filter(Boolean).join(", ");
+      lines.push([f(r.date), f(r.names.join(" > ")), f((r.km || 0).toFixed(1).replace(".", ",")), f(notes)].join(";"));
+    });
+    lines.push([f("Total"), f(kmRows.length + " dias"), f(total.toFixed(1).replace(".", ",")), f(start ? "inclui partida e regresso" : "só entre visitas")].join(";"));
+    var blob = new Blob(["\ufeff" + lines.join("\r\n")], { type:"text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = "km-" + currentMonth + ".csv";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+    document.getElementById("kmStatus").textContent = "Descarregado.";
   }
 
   // ---------- view switching ----------
@@ -4274,6 +5156,7 @@
     });
 
     document.getElementById("newItemBtn").addEventListener("click", function(){
+      if (currentView === "home"){ openCreateMenu(); return; }
       if (currentView === "clients"){ openClientModal(null); return; }
       if (currentView === "tasks") openTaskModal(null);
       else if (currentView === "meetings") openMeetingModal(null);
@@ -4307,6 +5190,31 @@
     document.getElementById("newItemBtn").title = document.getElementById("newItemBtn").textContent;
 
     document.getElementById("taskQuickAddBtn").addEventListener("click", openNewTaskFromList);
+    document.getElementById("searchBtn").addEventListener("click", openSearch);
+    document.getElementById("searchInput").addEventListener("input", runSearch);
+    document.getElementById("searchCloseBtn").addEventListener("click", closeSearch);
+    document.getElementById("searchModalOverlay").addEventListener("click", function(e){ if (e.target === this) closeSearch(); });
+    document.getElementById("createModalOverlay").addEventListener("click", function(e){
+      if (e.target === this) { hideOverlay("createModalOverlay"); return; }
+      var opt = e.target.closest("[data-create]");
+      if (opt) createFromMenu(opt.dataset.create);
+    });
+    document.getElementById("createCancelBtn").addEventListener("click", function(){ hideOverlay("createModalOverlay"); });
+    document.getElementById("meetingsKindSeg").addEventListener("click", function(e){
+      var b = e.target.closest("button");
+      if (!b) return;
+      meetingsKind = b.dataset.val; renderMeetingsList();
+    });
+    document.getElementById("meetingIcsBtn").addEventListener("click", meetingToCalendar);
+    document.getElementById("taskIcsBtn").addEventListener("click", taskToCalendar);
+    // Ctrl+K (or / outside a text field) opens the search.
+    document.addEventListener("keydown", function(e){
+      var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") || (e.key === "/" && !typing)){
+        if (document.querySelector(".app").hidden) return;
+        e.preventDefault(); openSearch();
+      }
+    });
     document.getElementById("addStepBtn").addEventListener("click", addStepFromForm);
     document.getElementById("stepWeeks").addEventListener("input", stepWeeksChanged);
     document.getElementById("stepDue").addEventListener("change", stepDueChanged);
@@ -4421,9 +5329,15 @@
     });
     document.getElementById("homeNextMonthBtn").addEventListener("click", function(){ shiftHomeMonth(1); });
     document.getElementById("addMeetingBottomBtn").addEventListener("click", function(){ openMeetingModal(null); });
+    wireTrialModal();
     document.getElementById("addProjectBottomBtn").addEventListener("click", function(){ openProjectModal(null); });
     document.getElementById("addExpenseBottomBtn").addEventListener("click", function(){ openExpenseModal(null); });
     document.getElementById("exportExpensesBtn").addEventListener("click", exportExpensesCSV);
+    document.getElementById("kmReportBtn").addEventListener("click", openKmReport);
+    document.getElementById("kmStartBtn").addEventListener("click", setKmStart);
+    document.getElementById("kmCsvBtn").addEventListener("click", exportKmCSV);
+    document.getElementById("kmCloseBtn").addEventListener("click", closeKmReport);
+    document.getElementById("kmModalOverlay").addEventListener("click", function(e){ if (e.target === this) closeKmReport(); });
     document.getElementById("prevMonthBtn").addEventListener("click", function(){ shiftMonth(-1); });
     document.getElementById("nextMonthBtn").addEventListener("click", function(){ shiftMonth(1); });
     document.getElementById("closeDayExpensesBtn").addEventListener("click", closeDayExpensesModal);
@@ -4591,12 +5505,16 @@
       if (e.key === "Escape"){
         if (!document.getElementById("taskModalOverlay").hidden) closeTaskModal();
         if (!document.getElementById("meetingModalOverlay").hidden) closeMeetingModal();
+        if (!document.getElementById("trialModalOverlay").hidden) closeTrialModal();
         if (!document.getElementById("projectModalOverlay").hidden) closeProjectModal();
         if (!document.getElementById("expenseModalOverlay").hidden) closeExpenseModal();
         if (!document.getElementById("dayExpensesModalOverlay").hidden) closeDayExpensesModal();
         if (!document.getElementById("locationModalOverlay").hidden){ closeLocationModal(); return; }
+        if (!document.getElementById("kmModalOverlay").hidden) closeKmReport();
         if (!document.getElementById("clientModalOverlay").hidden) closeClientModal();
         if (!document.getElementById("briefModalOverlay").hidden) closeBrief();
+        hideOverlay("searchModalOverlay");
+        hideOverlay("createModalOverlay");
       }
     });
   }
@@ -4628,7 +5546,8 @@
 
   function main(){
     if (VERSION_MISMATCH) showUpdateIncomplete();
-    try { loadStore(); }
+    if (testDataMode) showTestDataBanner();
+    try { loadStore(); if (migrateMeetingActions()) saveStore(); }
     catch(e){ console.error("loadStore falhou", e); showFatalError("carregar dados", e); }
     forgetStoredSalesCopy();
 
@@ -4686,8 +5605,11 @@
           });
         });
       }
+      // Actions an older version kept in a meeting become tasks; that change is synced back.
+      var migrated = migrateMeetingActions();
       saveStore();
       applyingSyncedData = false;
+      if (migrated){ saveStore(); concurrentChanges = true; }
       render();
       return concurrentChanges;
     },
@@ -4695,6 +5617,17 @@
       if (started) return;
       started = true;
       currentUserId = (opts && opts.userId) || null;
+      if (opts && opts.testData){
+        // Own store, no user: saveStore never syncs and the Drive stays off.
+        testDataMode = true;
+        currentUserId = null;
+        STORAGE_KEY = TEST_DATA_KEY;
+        var have = null;
+        try { have = localStorage.getItem(TEST_DATA_KEY); } catch(e){}
+        if (have){ main(); return; }
+        loadTestData().then(main, function(e){ main(); showFatalError("carregar os dados de teste", e); });
+        return;
+      }
       if (currentUserId) STORAGE_KEY = LEGACY_STORAGE_KEY + ":" + currentUserId;
       main();
     }

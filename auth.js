@@ -28,6 +28,16 @@
     return !!(cfg.supabaseUrl && cfg.supabaseAnonKey);
   }
 
+  // Test-data mode: only on this computer (localhost) and only with ?testdata in the address.
+  // The app starts with fictitious data, without signing in, so nothing reaches Supabase or the Drive.
+  if (/[?&]testdata(=|&|$)/.test(location.search) && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)){
+    $("authScreen").hidden = true;
+    document.querySelector(".app").hidden = false;
+    appStarted = true;
+    if (window.QuadroApp && typeof window.QuadroApp.start === "function") window.QuadroApp.start({ testData: true });
+    return;
+  }
+
   // Local-only mode: no backend configured.
   if (!isConfigured()){
     startApp();
