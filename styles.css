@@ -1066,3 +1066,37 @@ span.brief-item-text{ cursor:default; }
   .trial-modal .modal-actions-right{ flex-wrap:wrap; }
 }
 .link-btn{ background:none; border:0; padding:0; font:inherit; text-decoration:underline; cursor:pointer; }
+
+/* ---------- trial report for PDF (print) ---------- */
+.print-report{ display:none; }
+@media print{
+  @page{ size:A4; margin:14mm 12mm; }
+  body.print-trial{ background:#fff !important; }
+  body.print-trial > *:not(#printReport){ display:none !important; }
+  body.print-trial #printReport{ display:block; color:#111; font-size:10.5pt; line-height:1.35; }
+  .print-report h1{ font-size:16pt; margin:0; }
+  .print-report h2{ font-size:11pt; margin:0 0 5px; padding-bottom:3px; border-bottom:1px solid #bbb; }
+  .print-report h3{ font-size:10pt; margin:6px 0 2px; }
+  .pr-head{ display:flex; align-items:center; gap:10px; margin-bottom:8px; }
+  .pr-head p{ margin:2px 0 0; color:#444; }
+  .pr-draft{ border:1px solid #b45309; color:#b45309; padding:4px 8px; border-radius:4px; margin:0 0 8px; }
+  .pr-section{ margin:0 0 10px; break-inside:avoid; }
+  .pr-grid{ display:grid; grid-template-columns:repeat(3, 1fr); gap:4px 14px; margin:0; }
+  .pr-grid div{ min-width:0; }
+  .pr-grid dt{ font-size:8.5pt; color:#555; }
+  .pr-grid dd{ margin:0; font-weight:600; }
+  .pr-table{ width:100%; border-collapse:collapse; font-size:10pt; }
+  .pr-table th, .pr-table td{ text-align:left; padding:2.5px 6px; border-bottom:1px solid #ddd; }
+  .pr-table thead th{ font-size:8.5pt; color:#555; }
+  .pr-table tbody th{ font-weight:500; width:42%; }
+  .pr-table tbody th span{ color:#666; font-size:8.5pt; }
+  .pr-table td{ font-variant-numeric:tabular-nums; }
+  .pr-table td:last-child{ font-weight:700; }
+  .pr-result{ display:grid; grid-template-columns:1.6fr 1fr; gap:12px; align-items:center; }
+  .pr-gain{ border:1.5px solid #4338ca; border-radius:6px; padding:8px 10px; }
+  .pr-gain strong{ display:block; font-size:20pt; color:#4338ca; }
+  .pr-gain span{ font-size:9pt; color:#444; }
+  .pr-msgs{ margin:6px 0 0; padding-left:16px; font-size:9pt; }
+  .pr-notes{ white-space:pre-wrap; margin:0; }
+  .pr-foot{ margin-top:10px; font-size:8pt; color:#666; border-top:1px solid #ddd; padding-top:4px; }
+}

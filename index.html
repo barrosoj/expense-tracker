@@ -456,6 +456,7 @@
       <button class="btn btn-danger" id="deleteTrialBtn" hidden>Eliminar</button>
       <div class="modal-actions-right">
         <button class="btn btn-ghost" id="cancelTrialBtn">Cancelar</button>
+        <button class="btn btn-ghost" id="pdfTrialBtn" title="Abre a impressão: escolhe «Guardar como PDF»">PDF</button>
         <button class="btn btn-ghost" id="draftTrialBtn">Guardar rascunho</button>
         <button class="btn btn-primary" id="saveTrialBtn">Concluir ensaio</button>
       </div>
@@ -855,5 +856,7 @@
 <script src="app.js"></script>
 <script src="sync.js"></script>
 <script src="auth.js"></script>
+<!-- Printable trial report (filled only while printing, see printTrialReport). -->
+<div class="print-report" id="printReport" aria-hidden="true"></div>
 </body>
 </html>
