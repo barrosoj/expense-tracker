@@ -512,6 +512,16 @@
       <div class="field"><label for="trial_notas">Notas do ensaio</label><textarea id="trial_notas" maxlength="3000" placeholder="Condições, override, observações do operador..."></textarea></div>
     </fieldset>
 
+    <fieldset class="trial-section"><legend>Fotos <span class="hint-inline" id="trialPhotoCount"></span></legend>
+      <div class="trial-photos" id="trialPhotos"></div>
+      <div class="trial-photo-add">
+        <label class="btn btn-ghost btn-sm" for="trialPhotoInput">Adicionar fotos</label>
+        <input type="file" id="trialPhotoInput" accept="image/*" multiple hidden />
+        <span class="hint-inline" id="trialPhotoStatus" role="status"></span>
+      </div>
+      <p class="hint">Peça, aresta, apara, montagem... As fotos são reduzidas, ficam guardadas só neste dispositivo (como os documentos dos projetos) e entram no PDF.</p>
+    </fieldset>
+
     <div class="trial-missing" id="trialMissing" role="alert" hidden></div>
 
     <div class="modal-actions">
