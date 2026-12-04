@@ -6,7 +6,7 @@
   // browser mixed an old index.html (from the cache, e.g. when the network dropped during an
   // update) with this newer app.js, and buttons the code expects are missing: reload once to get
   // matching files instead of running half-broken.
-  var APP_VERSION = "v66";
+  var APP_VERSION = "v67";
   var VERSION_MISMATCH = (function(){
     var meta = document.querySelector('meta[name="nuvanea-version"]');
     if (meta && meta.getAttribute("content") === APP_VERSION) return false;
